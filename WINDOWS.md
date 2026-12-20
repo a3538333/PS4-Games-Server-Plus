@@ -15,31 +15,16 @@ D:\PS4Packages\Updates\Example Update.pkg
 D:\PS4Packages\DLC\Example DLC.pkg
 ```
 
-Only the EXE is needed to run the server. It creates `config.json` and its `data` folder. The example JSON shipped in the archive is a reference; you do not need to rename or edit it.
+Only the EXE is needed to run the server, and it includes 7-Zip for archive extraction. The example JSON is a reference.
 
-## 2. Start and finish setup
+## 2. Start and configure the library
 
-Double-click `C:\PS4Server\ps4-server.exe`. A console window stays open. Running it with no arguments uses the EXE's folder for configuration and data. Leave this window open while using the server.
+1. Double-click **C:\PS4Server\ps4-server.exe** and keep the console open.
+2. Open [http://localhost:8080](http://localhost:8080). Sign in with **admin / admin123** on a fresh installation.
+3. Open **Settings → Package folders**, add the folder holding your PKGs, and select **Scan**. First-level Games, Updates and DLC folders are optional type hints.
+4. Use **Scheduled tasks** for automatic scans and **Scan logs** to see failed files.
 
-Copy the entire **Setup:** address printed in that window into your browser, including `#token=...`. The address resembles `http://localhost:8080/setup#token=...`; the actual token is unique. If Windows shows a publisher warning, check the download source before choosing to run the unsigned executable.
-
-In the wizard:
-
-1. Create an administrator username and a password of at least 12 characters.
-2. Add these mappings using the directory picker. Create the folders in Explorer first; use only the rows you need.
-
-   | ID | Folder | Category | Enabled |
-   | --- | --- | --- | --- |
-   | games | `D:\PS4Packages\Games` | games | Yes |
-   | updates | `D:\PS4Packages\Updates` | updates | Yes |
-   | dlc | `D:\PS4Packages\DLC` | dlc | Yes |
-
-3. Set application data storage to `C:\PS4Server\data`. This stores catalogs, covers and caches, not copies of your packages.
-4. Enter your PC's LAN address, for example **`http://192.168.1.20:8080`**. To find it, open Windows Settings → Network & internet → your connected network → Properties, and look for IPv4 address. Substitute your actual address everywhere below. Keep the main listener at `:8080`. `localhost` and `0.0.0.0` are not PS4-reachable public addresses.
-5. Enable scanning at startup and optionally set the interval to **15 minutes**. Leave IGDB disabled initially if you do not have credentials; package scanning works without it.
-6. Save, sign in, and let the first scan finish. Check the administration page for errors or unavailable folders.
-
-The setup token expires after saving. On later launches, open `http://localhost:8080/library` or `http://localhost:8080/admin` directly. To stop the console server, press **Ctrl+C** in its window. Next time, double-click the same EXE again; your settings remain saved.
+Default application storage is **%USERPROFILE%\.ps4-server-data**. A no-argument launch reads **config.json** next to the executable. Press **Ctrl+C** to stop the server.
 
 ## 3. Allow home-network access
 
@@ -51,13 +36,13 @@ If another device cannot connect, open **PowerShell as administrator** (Start �
 New-NetFirewallRule -DisplayName 'PS4 Games Server' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8080 -Profile Private -RemoteAddress LocalSubnet
 ```
 
-This permits port 8080 from your local subnet on Private networks ([Microsoft firewall command reference](https://learn.microsoft.com/en-us/powershell/module/netsecurity/new-netfirewallrule)). If you change the listener port, adjust the rule and public URL too. No router port forwarding is needed for devices on the same home network. Guest Wi-Fi/device isolation can prevent the PS4 from reaching your PC.
+This permits port 8080 from your local subnet on Private networks ([Microsoft firewall command reference](https://learn.microsoft.com/en-us/powershell/module/netsecurity/new-netfirewallrule)). If you change the listener port, adjust the firewall rule and any explicit public URL. No router port forwarding is needed for devices on the same home network. Guest Wi-Fi/device isolation can prevent the PS4 from reaching your PC.
 
-Test `http://192.168.1.20:8080/library` from another computer or phone on that network. If your PC's address changes, update Public URL in administration; a DHCP reservation in your router helps keep the address stable.
+Test `http://192.168.1.20:8080/library` from another computer or phone on that network. If your PC's address changes, restart the server to detect the new address. If you configured `public_url` explicitly, update it in `config.json` before restarting.
 
 ## 4. Connect PS4 Games Installer
 
-Open the server library and click **Copy** beside the `games` URL under **Game feeds**. On your PS4, open [PS4 Games Installer](https://github.com/e1z0/PS4-Games-Installer) → **Options → Settings**, enter the URL as **Games JSON URL**, choose **Test connection**, then **Save settings**.
+Open the server library and click **Copy** beside the `games` URL under **Connect PS4**. On your PS4, open [PS4 Games Installer](https://github.com/a3538333/PS4-Games-Installer-Plus) → **Options → Settings**, enter the URL as **Games JSON URL**, choose **Test connection**, then **Save settings**.
 
 For this Windows example, use `http://192.168.1.20:8080/feeds/games`, replacing the address with your PC's actual LAN address. Open a game in the web library to see its descriptions and screenshots when IGDB is enabled.
 

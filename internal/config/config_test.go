@@ -39,6 +39,30 @@ func TestSeedPresenceAndPassword(t *testing.T) {
 		t.Fatal(s.Mode())
 	}
 }
+
+func TestServerInitializesDefaultAdminAndPreservesChangedPassword(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.json")
+	if err := Save(p, Defaults()); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PS4_ADMIN_USERNAME", "")
+	t.Setenv("PS4_ADMIN_PASSWORD", "")
+	c, err := LoadForServer(p)
+	if err != nil || !c.Configured || c.Admin.Username != "admin" || !Verify(c.Admin.Hash, DefaultAdminPassword) {
+		t.Fatal("first startup did not initialize the default administrator", err)
+	}
+	const changed = "test changed password"
+	if err := c.Admin.SetInitialPassword(changed); err != nil {
+		t.Fatal(err)
+	}
+	if err := Save(p, c); err != nil {
+		t.Fatal(err)
+	}
+	c, err = LoadForServer(p)
+	if err != nil || !Verify(c.Admin.Hash, changed) || Verify(c.Admin.Hash, DefaultAdminPassword) {
+		t.Fatal("restart changed existing credentials", err)
+	}
+}
 func TestValidation(t *testing.T) {
 	c := Defaults()
 	c.PublicURL = "http://0.0.0.0:8080"

@@ -23,16 +23,54 @@ import (
 )
 
 type Mapping struct {
-	ID       string `json:"id"`
-	Path     string `json:"path"`
-	Category string `json:"category"`
-	Enabled  bool   `json:"enabled"`
+	ID              string   `json:"id"`
+	Name            string   `json:"name,omitempty"`
+	Path            string   `json:"path"`
+	Category        string   `json:"category,omitempty"`
+	Enabled         bool     `json:"enabled"`
+	AutoExtract     bool     `json:"auto_extract,omitempty"`
+	DisabledFolders []string `json:"disabled_folders,omitempty"`
 }
+
+func (m Mapping) FeedCategory() string {
+	if m.Category == "" {
+		return "games"
+	}
+	return m.Category
+}
+
+func (c Config) EnabledMappings() map[string]Mapping {
+	enabled := make(map[string]Mapping, len(c.Mappings))
+	for _, mapping := range c.Mappings {
+		if mapping.Enabled {
+			enabled[mapping.ID] = mapping
+		}
+	}
+	return enabled
+}
+
 type Admin struct {
 	Username string `json:"username"`
+	Name     string `json:"name,omitempty"`
 	Password string `json:"password,omitempty"`
 	Hash     string `json:"password_hash,omitempty"`
 }
+
+const DefaultAdminPassword = "admin123"
+
+func (a *Admin) SetInitialPassword(password string) error {
+	minimum := 12
+	if a.Username == "admin" && password == DefaultAdminPassword {
+		minimum = len(DefaultAdminPassword)
+	}
+	hash, err := hashPassword(password, minimum)
+	if err != nil {
+		return err
+	}
+	a.Hash, a.Password = hash, ""
+	return nil
+}
+
 type Scan struct {
 	Startup         bool `json:"startup"`
 	IntervalMinutes int  `json:"interval_minutes"`
@@ -46,22 +84,80 @@ type IGDB struct {
 	IntervalMS   int    `json:"interval_ms"`
 }
 type Config struct {
-	Version        int       `json:"version"`
-	Configured     bool      `json:"configured"`
-	Listen         string    `json:"listen"`
-	DownloadListen string    `json:"download_listen"`
-	PublicURL      string    `json:"public_url"`
-	DownloadURL    string    `json:"download_url"`
-	DataDir        string    `json:"data_dir"`
-	Background     string    `json:"background"`
-	Mappings       []Mapping `json:"mappings"`
-	Scan           Scan      `json:"scan"`
-	Admin          Admin     `json:"admin"`
-	IGDB           IGDB      `json:"igdb"`
+	Version                        int       `json:"version"`
+	Configured                     bool      `json:"configured"`
+	Listen                         string    `json:"listen"`
+	DownloadListen                 string    `json:"download_listen"`
+	PublicURL                      string    `json:"public_url,omitempty"`
+	DownloadURL                    string    `json:"download_url,omitempty"`
+	DataDir                        string    `json:"data_dir"`
+	AccountsDir                    string    `json:"accounts_dir,omitempty"`
+	Background                     string    `json:"background"`
+	RARDictionaryMiB               int       `json:"rar_dictionary_mib,omitempty"`
+	Mappings                       []Mapping `json:"mappings"`
+	Scan                           Scan      `json:"scan"`
+	Admin                          Admin     `json:"admin"`
+	IGDB                           IGDB      `json:"igdb"`
+	autoPublicURL, autoDownloadURL bool
+}
+
+// AccountDataDir stays bound to the existing database if the media directory is changed.
+func (c Config) AccountDataDir() string {
+	if c.AccountsDir != "" {
+		return c.AccountsDir
+	}
+	return c.DataDir
 }
 
 func Defaults() Config {
-	return Config{Version: 1, Listen: ":8080", DataDir: "data", Mappings: []Mapping{}, Scan: Scan{Startup: true}, IGDB: IGDB{PositiveDays: 30, NegativeDays: 7, IntervalMS: 300}}
+	home, _ := os.UserHomeDir()
+	return Config{Version: 1, Listen: ":8080", DataDir: filepath.Join(home, ".ps4-server-data"), Mappings: []Mapping{}, Scan: Scan{Startup: true}, IGDB: IGDB{PositiveDays: 30, NegativeDays: 7, IntervalMS: 300}}
+}
+
+// ResolveStartup fills advertised URLs without persisting a detected LAN address.
+func (c *Config) ResolveStartup() {
+	if c.PublicURL == "" {
+		c.PublicURL = listenerURL(c.Listen)
+		c.autoPublicURL = true
+	}
+	if c.DownloadURL == "" && c.DownloadListen != "" {
+		c.DownloadURL = listenerURL(c.DownloadListen)
+		c.autoDownloadURL = true
+	}
+}
+
+func listenerURL(listener string) string {
+	host, port, err := net.SplitHostPort(listener)
+	if err != nil {
+		return ""
+	}
+	ip := net.ParseIP(host)
+	if host == "" || ip.IsUnspecified() {
+		host = "127.0.0.1"
+		if ip != nil && ip.To4() == nil {
+			host = "::1"
+		}
+		addrs, _ := net.InterfaceAddrs()
+		for _, addr := range addrs {
+			candidate, ok := addr.(*net.IPNet)
+			if ok && candidate.IP.IsGlobalUnicast() && (ip == nil || ip.To4() == nil || candidate.IP.To4() != nil) {
+				host = candidate.IP.String()
+				if candidate.IP.To4() != nil {
+					break
+				}
+			}
+		}
+	}
+	return (&url.URL{Scheme: "http", Host: net.JoinHostPort(host, port)}).String()
+}
+
+// KeepStartup preserves settings owned by the startup configuration.
+func (c *Config) KeepStartup(started Config) {
+	c.Listen, c.DownloadListen = started.Listen, started.DownloadListen
+	c.PublicURL, c.DownloadURL = started.PublicURL, started.DownloadURL
+	c.DataDir, c.AccountsDir, c.Background = started.DataDir, started.AccountsDir, started.Background
+	c.RARDictionaryMiB = started.RARDictionaryMiB
+	c.autoPublicURL, c.autoDownloadURL = started.autoPublicURL, started.autoDownloadURL
 }
 
 var SafeName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$`)
@@ -69,9 +165,19 @@ var SafeName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$`)
 // Environment fields seed absent JSON keys; presence, including false and zero, wins.
 var Env = map[string]string{
 	"PS4_LISTEN": "listen", "PS4_DOWNLOAD_LISTEN": "download_listen", "PS4_PUBLIC_URL": "public_url", "PS4_DOWNLOAD_URL": "download_url", "PS4_DATA_DIR": "data_dir", "PS4_BACKGROUND": "background", "PS4_MAPPINGS": "mappings", "PS4_SCAN_STARTUP": "scan.startup", "PS4_SCAN_INTERVAL_MINUTES": "scan.interval_minutes", "PS4_ADMIN_USERNAME": "admin.username", "PS4_ADMIN_PASSWORD": "admin.password", "PS4_IGDB_ENABLED": "igdb.enabled", "PS4_IGDB_CLIENT_ID": "igdb.client_id", "PS4_IGDB_CLIENT_SECRET": "igdb.client_secret", "PS4_IGDB_POSITIVE_DAYS": "igdb.positive_days", "PS4_IGDB_NEGATIVE_DAYS": "igdb.negative_days", "PS4_IGDB_INTERVAL_MS": "igdb.interval_ms",
+	"PS4_RAR_DICTIONARY_MIB": "rar_dictionary_mib",
 }
 
 func Load(path string, seed bool) (Config, error) {
+	return load(path, seed, false)
+}
+
+// LoadForServer initializes the default account only when no credentials exist.
+func LoadForServer(path string) (Config, error) {
+	return load(path, true, true)
+}
+
+func load(path string, seed, initializeAdmin bool) (Config, error) {
 	raw := map[string]any{}
 	b, e := os.ReadFile(path)
 	if e != nil && !errors.Is(e, os.ErrNotExist) {
@@ -117,7 +223,7 @@ func Load(path string, seed bool) (Config, error) {
 					return Config{}, fmt.Errorf("invalid %s", name)
 				}
 				v = x
-			case "scan.interval_minutes", "igdb.positive_days", "igdb.negative_days", "igdb.interval_ms":
+			case "scan.interval_minutes", "igdb.positive_days", "igdb.negative_days", "igdb.interval_ms", "rar_dictionary_mib":
 				x, err := strconv.Atoi(value)
 				if err != nil || x < 0 {
 					return Config{}, fmt.Errorf("invalid %s", name)
@@ -148,7 +254,7 @@ func Load(path string, seed bool) (Config, error) {
 			if err := probe.Validate(); err != nil {
 				return Config{}, fmt.Errorf("invalid %s: %w", name, err)
 			}
-			if key == "admin.password" && value != "" && (len(value) < 12 || len(value) > 1024) {
+			if key == "admin.password" && value != "" && value != DefaultAdminPassword && (len(value) < 12 || len(value) > 1024) {
 				return Config{}, fmt.Errorf("invalid %s: password must contain 12–1024 bytes", name)
 			}
 			if _, exists := m[last]; !exists {
@@ -159,6 +265,9 @@ func Load(path string, seed bool) (Config, error) {
 			}
 		}
 	}
+	if admin, ok := raw["admin"].(map[string]any); ok {
+		delete(admin, "must_change_password") // Accepted in configurations saved by the previous version.
+	}
 	c := Defaults()
 	b, _ = json.Marshal(raw)
 	decoder := json.NewDecoder(bytes.NewReader(b))
@@ -166,14 +275,18 @@ func Load(path string, seed bool) (Config, error) {
 	if e = decoder.Decode(&c); e != nil {
 		return c, e
 	}
+	if initializeAdmin && !c.Configured && c.Admin.Hash == "" && c.Admin.Password == "" &&
+		(c.Admin.Username == "" || c.Admin.Username == "admin") {
+		c.Admin.Username = "admin"
+		c.Admin.Password = DefaultAdminPassword
+	}
 	if c.Admin.Password != "" {
-		c.Admin.Hash, e = Hash(c.Admin.Password)
-		if e != nil {
+		if e = c.Admin.SetInitialPassword(c.Admin.Password); e != nil {
 			return c, e
 		}
-		c.Admin.Password = ""
 	}
-	if c.Admin.Hash != "" && c.Admin.Username != "" && c.PublicURL != "" {
+	c.ResolveStartup()
+	if c.Admin.Hash != "" && c.Admin.Username != "" {
 		c.Configured = true
 	}
 	if e = c.Validate(); e != nil {
@@ -189,15 +302,18 @@ func Save(path string, c Config) error {
 		c.Mappings = []Mapping{}
 	}
 	if c.Admin.Password != "" {
-		var e error
-		c.Admin.Hash, e = Hash(c.Admin.Password)
-		if e != nil {
+		if e := c.Admin.SetInitialPassword(c.Admin.Password); e != nil {
 			return e
 		}
-		c.Admin.Password = ""
 	}
 	if e := c.Validate(); e != nil {
 		return e
+	}
+	if c.autoPublicURL {
+		c.PublicURL = ""
+	}
+	if c.autoDownloadURL {
+		c.DownloadURL = ""
 	}
 	return storage.JSON(path, c)
 }
@@ -225,6 +341,9 @@ func rejectNull(value any, path string) error {
 func (c Config) Validate() error {
 	if c.Version != 1 {
 		return errors.New("unsupported configuration version")
+	}
+	if c.RARDictionaryMiB < 0 || c.RARDictionaryMiB > 64*1024 {
+		return errors.New("rar_dictionary_mib must be between 0 and 65536")
 	}
 	for _, s := range []string{c.Listen, c.DownloadListen} {
 		if s != "" {
@@ -273,10 +392,15 @@ func (c Config) Validate() error {
 	}
 	seen := map[string]bool{}
 	for _, m := range c.Mappings {
-		if !SafeName.MatchString(m.ID) || !SafeName.MatchString(m.Category) || seen[m.ID] || !filepath.IsAbs(m.Path) {
+		if !SafeName.MatchString(m.ID) || !SafeName.MatchString(m.FeedCategory()) || seen[m.ID] || !filepath.IsAbs(m.Path) {
 			return errors.New("mappings require unique safe IDs, safe categories and absolute paths")
 		}
 		seen[m.ID] = true
+		for _, name := range m.DisabledFolders {
+			if canonical, _ := BuiltInForPath(name + "/"); canonical != name || name == "" {
+				return errors.New("unknown built-in folder")
+			}
+		}
 	}
 	if c.Configured && (c.Admin.Username == "" || !ValidHash(c.Admin.Hash) || c.PublicURL == "") {
 		return errors.New("configured server requires credentials and public URL")
@@ -291,7 +415,10 @@ func Token() string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 func Hash(p string) (string, error) {
-	if len(p) < 12 || len(p) > 1024 {
+	return hashPassword(p, 12)
+}
+func hashPassword(p string, minimum int) (string, error) {
+	if len(p) < minimum || len(p) > 1024 {
 		return "", errors.New("password must contain 12–1024 bytes")
 	}
 	salt := Token()

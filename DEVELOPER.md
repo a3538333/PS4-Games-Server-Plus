@@ -6,11 +6,11 @@ For installation and everyday use, start with [README](README.md). Operational s
 
 ## Build and run
 
-Go 1.24+ is sufficient for native development; CI and Docker currently use Go 1.26. Normal builds use `CGO_ENABLED=0`. No Node.js, Python, Orbis tools, database or frontend build step is required. HTML/CSS/JavaScript are embedded in the executable. Windows services use the compiled-in `golang.org/x/sys` dependency.
+Go 1.24+ is sufficient for native development; CI and Docker currently use Go 1.26. Normal builds use `CGO_ENABLED=0`. No Node.js, Python, Orbis tools, external database or frontend build step is required. HTML/CSS/JavaScript are embedded in the executable. Windows services use the compiled-in `golang.org/x/sys` dependency.
 
 ```sh
-git clone https://github.com/e1z0/PS4-Games-Server.git
-cd PS4-Games-Server
+git clone https://github.com/a3538333/PS4-Games-Server-Plus.git
+cd PS4-Games-Server-Plus
 make
 ./bin/ps4-server
 ```
@@ -18,11 +18,11 @@ make
 Without Make:
 
 ```sh
-CGO_ENABLED=0 go build -o bin/ps4-server ./cmd/ps4-server
+go run ./tools/build -out bin/ps4-server
 ./bin/ps4-server
 ```
 
-On Windows, use `go build -o bin/ps4-server.exe ./cmd/ps4-server`. Running the executable with no subcommand starts HTTP and the setup wizard. Use a private working directory or `-config /absolute/path/config.json` for local configuration. Runtime files and builds are ignored by Git.
+On Windows, use `go run ./tools/build -out bin/ps4-server.exe`. The builder verifies and caches the official 7-Zip download for the target platform. Plain `go build` remains available for development and uses `7zz` or `7z` from PATH when extracting archives. Use a private working directory or `-config /absolute/path/config.json` for local configuration. Runtime files and builds are ignored by Git.
 
 ## Checks
 
@@ -52,27 +52,29 @@ CI runs native Linux/macOS/Windows tests, race checks, Windows service smoke tes
 
 Docker is needed only for container targets. The root [compose.yaml](compose.yaml) builds locally and uses named volumes. Set `PACKAGES_PATH` to an existing package directory before `make deploy`. For consumers using the published image and bind mounts, see [examples/compose.nas.yml](examples/compose.nas.yml).
 
-## Releases and Docker Hub
+## GitHub Releases and Docker images
 
 ```sh
-make release VERSION=0.2.0
+make release VERSION=1.0.0
 ```
 
 Archives appear in `dist/` for Linux, macOS and Windows on amd64/arm64. Each contains one executable, example JSON, license, setup instructions and notices; Windows archives also contain WINDOWS.md. macOS executables are unsigned.
 
-Authenticate with Docker Hub outside the build, then publish a chosen version:
+Push a version tag to run the [release workflow](.github/workflows/release.yml). It assembles the native archives, two Docker-loadable archives, Compose and checksums in a draft GitHub Release. Publish the draft after checking its contents.
+
+To publish a Docker image separately, authenticate to a registry account you control and provide its repository name:
 
 ```sh
 docker login
-make upload VERSION=0.2.0 TAG=0.2.0
+make upload IMAGE=your-account/ps4-games-server-plus VERSION=1.0.0 TAG=1.0.0
 ```
 
-The default repository is `nulldevil/ps4-games-server`; override `IMAGE` if needed. Upload creates/reuses the named Docker-container Buildx builder `ps4-games-server-release` (`BUILDER` overrides it). Both Linux image architectures cross-compile on the host CPU without QEMU. Credentials come from Docker's external login/configuration, not the source tree.
+Upload creates or reuses the named Docker-container Buildx builder `ps4-games-server-release` (`BUILDER` overrides it). Both Linux architectures cross-compile without QEMU.
 
 Ordinary uploads never move `latest`. Only an explicit stable release should use:
 
 ```sh
-make upload VERSION=0.2.0 TAG=0.2.0 STABLE=1
+make upload IMAGE=your-account/ps4-games-server-plus VERSION=1.0.0 TAG=1.0.0 STABLE=1
 ```
 
 CI also exports a multi-architecture OCI archive. The runtime image is non-root and has a binary-based health check. Persistent configuration/data remain outside the image.

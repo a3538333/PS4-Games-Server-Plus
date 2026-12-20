@@ -31,16 +31,16 @@ environment:
   PS4_PUBLIC_URL: http://192.168.1.20:3000
   PS4_ADMIN_USERNAME: admin
   PS4_ADMIN_PASSWORD: ${PS4_ADMIN_PASSWORD:?Supply an administrator password}
-  PS4_MAPPINGS: '[{"id":"games","path":"/packages","category":"games","enabled":true}]'
+  PS4_MAPPINGS: '[{"id":"games","name":"PS4","path":"/packages","enabled":true}]'
 ```
 
-Supply the password through your deployment environment; it must contain at least 12 characters. The application converts it to a salted hash before saving configuration. Set these before the first launch with a fresh config directory. For an existing installation, edit settings in Administration instead. Keep deployment environment files private and out of Git.
+Supply the password through your deployment environment; it must contain at least 12 characters. The application converts it to a salted hash before saving configuration. Set these before the first launch with a fresh config directory. For an existing installation, edit startup fields in `config.json`. Keep deployment environment files private and out of Git.
 
 Listener and data-folder changes need a server restart. Mapping, schedule and metadata changes apply to the next job. Only one writer may use a configuration/data directory at a time.
 
 ## More package folders and categories
 
-A folder mapping has a stable ID, an absolute server path, a category and an enabled switch. Keep its ID stable for incremental reuse. Several folders can contribute to the same category. Overlapping mappings are deduplicated by canonical file path. Category chooses a feed; the package's own metadata determines game/update/DLC type.
+A folder mapping has a stable ID, an absolute server path, an optional display name and an enabled switch. The web editor generates the ID. New folders use the `games` feed; an existing `category` in the configuration keeps its custom feed address. Overlapping mappings are deduplicated by canonical file path. The package metadata determines game/update/DLC type when recognized. The [recommended layout](README.md#recommended-package-folder-layout) provides a fallback for unknown types.
 
 For native use, choose paths on the computer running the binary. For Docker, add a host mount before adding its **container path** in Administration:
 
@@ -66,19 +66,19 @@ Use your actual account IDs, or set the equivalent access in the NAS permissions
 The repository's [development Compose file](compose.yaml) uses named volumes and UID/GID 10001 by default. If changing to `PUID=1000 PGID=1000`, prepare those volumes first, substituting your IDs:
 
 ```sh
-docker compose run --rm --no-deps --user root --entrypoint chown ps4-server -R 1000:1000 /config /data
+docker compose run --rm --no-deps --user root --entrypoint chown ps4-server -R 1000:1000 /data
 PUID=1000 PGID=1000 docker compose up -d
 ```
 
-To update the NAS example, back up config/data, select the desired image tag in the YAML, then run:
+To update the NAS example, back up application data, download the new image tar from [Plus Releases](https://github.com/a3538333/PS4-Games-Server-Plus/releases), then reload and recreate the container:
 
 ```sh
-docker compose -f ps4-games-server.yml pull
-docker compose -f ps4-games-server.yml up -d
-docker compose -f ps4-games-server.yml exec ps4-server ps4-server health -config /config/config.json
+docker load -i ps4-games-server-plus-v1.0.0-docker-linux-amd64.tar
+docker compose -f ps4-games-server.yml up -d --force-recreate
+docker compose -f ps4-games-server.yml exec ps4-server ps4-server health
 ```
 
-Use `sudo docker-compose` on Synology installations with the older command. The example pins version `0.2.0`; choose a newer version explicitly when updating. Ordinary development uploads do not update `latest`.
+Use `sudo docker-compose` on Synology installations with the older command. Release archives are tagged `ps4-games-server-plus:local`.
 
 Stopping or recreating the container keeps bind-mounted data. For named volumes, `docker compose down` retains them; `down -v` deletes them.
 
@@ -99,21 +99,15 @@ Administration's **Advanced: metadata overrides** accepts JSON keyed by Title ID
 }
 ```
 
-Save and scan to apply it. Overrides are stored in `data/metadata-overrides.json` and merged into cached details.
-
-## Favorites
-
-Sign in as administrator, then open Library. Each package has a star toggle (☆ / ★); guests can browse but cannot see or change these controls. Choices are shared server-wide, not personal to a browser. A saved choice is immediately included in public feed records as `is_favorite: true` or `false`, between `size` and `min_fw`.
-
-Preferences live in `data/favorites.json`, keyed by stable mapping ID, root and relative package path. They survive normal/forced scans, restarts and public URL edits. Moving a package or changing the mapping ID/root gives it a new identity. Back up this file with the rest of application data. The API requires a normal administrator session and CSRF token; setup sessions cannot edit favorites.
+Save and scan to apply it. Overrides are stored in `library.sqlite` and merged into cached details.
 
 ## Client-side exclusions
 
-Signed-in administrators can use the ⊘ button beside a package's favorite star to exclude it from clients. The selected button turns red. Toggle it again to include the package. Guests do not see either control.
+Signed-in administrators can use the ⊘ button on a game card to exclude it from compatible clients. The selected button turns red. Toggle it again to include the package.
 
 Records always contain boolean `is_favorite` and `is_excluded` fields, after `size` and before `min_fw`. **The web library, Game feeds and downloads retain every package**, including excluded ones. Clients can read `is_excluded: true` to hide that title; this requires client support.
 
-Exclusions are independent of favorites and persist in `data/exclusions.json`, with the same mapping/root/relative-path identity and restart/rescan behavior. Include this file in data backups. `PUT /api/v1/exclusions` requires an administrator session and CSRF token, with `package_url` and explicit boolean `is_excluded`.
+Exclusions persist in `exclusions.json` inside the application data folder, keyed by mapping ID, root and relative package path. Include this file in data backups. `PUT /api/v1/exclusions` requires an administrator session and CSRF token, with `package_url` and explicit boolean `is_excluded`.
 
 ## Feeds and separate download listeners
 

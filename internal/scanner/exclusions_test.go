@@ -4,8 +4,6 @@ package scanner
 import (
 	"context"
 	"encoding/json"
-	"path/filepath"
-	"ps4server/internal/storage"
 	"strings"
 	"sync"
 	"testing"
@@ -22,9 +20,6 @@ func TestExclusionsPersistAcrossScanRestartAndURLChange(t *testing.T) {
 	}
 	v := e.Snapshot()[0]
 	u := PackageURL(c, v)
-	if err := e.SetFavorite(c, u, true); err != nil {
-		t.Fatal(err)
-	}
 	before := e.Catalogs(c)
 	if err := e.SetExcluded(c, u, true); err != nil {
 		t.Fatal(err)
@@ -32,8 +27,8 @@ func TestExclusionsPersistAcrossScanRestartAndURLChange(t *testing.T) {
 	if before[v.Category].Data[u].Excluded {
 		t.Fatal("mutated an existing HTTP catalog view")
 	}
-	if !e.Catalogs(c)[v.Category].Data[u].Excluded || !e.Catalogs(c)[v.Category].Data[u].Favorite {
-		t.Fatal("favorite not published immediately")
+	if !e.Catalogs(c)[v.Category].Data[u].Excluded {
+		t.Fatal("exclusion not published immediately")
 	}
 	if err := e.Run(context.Background(), c, true); err != nil {
 		t.Fatal(err)
@@ -44,17 +39,17 @@ func TestExclusionsPersistAcrossScanRestartAndURLChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	u = PackageURL(c, v)
-	if !e.Catalogs(c)[v.Category].Data[u].Excluded || !e.Catalogs(c)[v.Category].Data[u].Favorite {
-		t.Fatal("favorite lost on rescan/restart/URL edit")
+	if !e.Catalogs(c)[v.Category].Data[u].Excluded {
+		t.Fatal("exclusion lost on rescan/restart/URL edit")
 	}
 	if err := e.Run(context.Background(), c, false); err != nil {
 		t.Fatal(err)
 	}
-	var disk Catalog
-	if err := storage.Read(filepath.Join(c.DataDir, "catalogs", v.Category+".json"), &disk); err != nil || !disk.Data[u].Excluded {
-		t.Fatal("disk catalog lost favorite", err)
+	record := e.Catalogs(c)[v.Category].Data[u]
+	if !record.Excluded {
+		t.Fatal("catalog lost exclusion")
 	}
-	b, _ := json.Marshal(disk.Data[u])
+	b, _ := json.Marshal(record)
 	text := string(b)
 	if !(strings.Index(text, `"size":`) < strings.Index(text, `"is_excluded":true`) && strings.Index(text, `"is_excluded":true`) < strings.Index(text, `"min_fw":`)) {
 		t.Fatal("field type/order", text)
@@ -64,7 +59,7 @@ func TestExclusionsPersistAcrossScanRestartAndURLChange(t *testing.T) {
 	}
 	e, err = New(c)
 	if err != nil || e.Catalogs(c)[v.Category].Data[u].Excluded {
-		t.Fatal("unfavorite not persisted", err)
+		t.Fatal("cleared exclusion not persisted", err)
 	}
 	if err := e.SetExcluded(c, "http://other-nas:8080/pkg/games/../config.json", true); err != ErrPackageNotFound {
 		t.Fatal("unknown package accepted", err)
@@ -75,7 +70,7 @@ func TestExclusionsPersistAcrossScanRestartAndURLChange(t *testing.T) {
 	}
 }
 
-func TestFavoritesExclusionsAndScansDoNotOverwriteEachOther(t *testing.T) {
+func TestExclusionsAndScansDoNotOverwriteEachOther(t *testing.T) {
 	c, _ := fixture(t)
 	e, _ := New(c)
 	if err := e.Run(context.Background(), c, false); err != nil {
@@ -84,19 +79,11 @@ func TestFavoritesExclusionsAndScansDoNotOverwriteEachOther(t *testing.T) {
 	v := e.Snapshot()[0]
 	u := PackageURL(c, v)
 	var wg sync.WaitGroup
-	wg.Add(3)
+	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		for range 4 {
 			if err := e.Run(context.Background(), c, false); err != nil {
-				t.Error(err)
-			}
-		}
-	}()
-	go func() {
-		defer wg.Done()
-		for range 4 {
-			if err := e.SetFavorite(c, u, true); err != nil {
 				t.Error(err)
 			}
 		}
@@ -111,7 +98,7 @@ func TestFavoritesExclusionsAndScansDoNotOverwriteEachOther(t *testing.T) {
 	}()
 	wg.Wait()
 	record := e.Catalogs(c)[v.Category].Data[u]
-	if !record.Excluded || !record.Favorite || len(e.Catalogs(c)[v.Category].Data) != 1 {
+	if !record.Excluded || len(e.Catalogs(c)[v.Category].Data) != 1 {
 		t.Fatal("preferences lost or excluded package removed", record)
 	}
 }

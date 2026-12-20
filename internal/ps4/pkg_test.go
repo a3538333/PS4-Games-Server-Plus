@@ -18,7 +18,7 @@ func TestMetadata(t *testing.T) {
 	}
 	b = testpkg.Build(map[string]any{"TITLE_ID": "BREW00001", "CONTENT_ID": "", "SYSTEM_VER": uint32(0), "SYSTEM_ROOT_VER": uint32(0x07550000), "CATEGORY": "xx"})
 	p, e = Parse(bytes.NewReader(b), int64(len(b)))
-	if e != nil || p.TitleID != "BREW00001" || *p.Firmware != "7.55" || Classify(p.Category, "games") != "unknown" {
+	if e != nil || p.TitleID != "BREW00001" || *p.Firmware != "7.55" || Classify(p.Category) != "unknown" {
 		t.Fatal(p, e)
 	}
 }
@@ -52,7 +52,7 @@ func TestFirmwareAndTypes(t *testing.T) {
 		t.Fatal("invalid BCD")
 	}
 	for k, v := range map[string]string{"gd": "game", "gda": "game", "gdo": "game", "gp": "update", "gdp": "update", "ac": "dlc", "other": "unknown"} {
-		if Classify(k, "games") != v {
+		if Classify(k) != v {
 			t.Fatal(k)
 		}
 	}

@@ -1,3 +1,46 @@
 <!doctype html>
 <!-- SPDX-License-Identifier: GPL-2.0-only -->
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PS4 Games Server</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head><body><header><a class="brand" href="/library">PS4 <span>Games Server</span></a><nav><a href="/library">Library</a><a href="/admin">Administration</a><button id="logout" hidden>Log out</button></nav></header><div id="request-status" class="request-status" role="status" aria-live="polite" hidden><progress aria-label="Backend request"></progress><span>Waiting for the server…</span></div><main><h1 id="heading">Game library</h1><p id="message" role="status"></p><section id="content"></section></main><dialog id="details"><button id="close-details">Close</button><div id="detail-content"></div></dialog><footer><a href="https://github.com/e1z0/PS4-Games-Server">PS4 Games Server</a> v0.2.0 for <a href="https://github.com/e1z0/PS4-Games-Installer">PS4 Games Installer</a>. &copy; 2026 e1z0. Licensed under the terms of <a href="https://github.com/e1z0/PS4-Games-Server/blob/main/LICENSE">GPLv2</a>.</footer></body></html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PS4 Games Server Plus</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/i18n.js" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="/library"><span class="brand-mark">PS4</span> Games Server Plus</a>
+      <div class="header-actions">
+        <select id="language" aria-label="Language">
+          <option value="en" lang="en">English</option>
+          <option value="zh-CN" lang="zh-CN">简体中文</option>
+        </select>
+        <a id="site-login" href="/login" data-i18n>Sign in</a>
+        <details id="account-menu" hidden>
+          <summary id="account-toggle"><span id="account-name"></span><span class="account-chevron" aria-hidden="true"></span></summary>
+          <div class="account-options">
+            <a id="account-settings" href="/admin" data-i18n>Settings</a>
+            <button type="button" id="change-password" data-i18n>Change password</button>
+            <button type="button" id="logout" data-i18n>Log out</button>
+          </div>
+        </details>
+      </div>
+    </div>
+  </header>
+  <span id="request-status" class="request-status" role="status" aria-live="polite" hidden>
+    <progress aria-label="Backend request"></progress><span data-i18n>Waiting for the server…</span>
+  </span>
+  <main>
+    <div class="page-title" id="page-title"><h1 id="heading" data-i18n>Game library</h1></div>
+    <p id="message" role="status"></p>
+    <section id="content"></section>
+  </main>
+  <footer>
+    <a href="https://github.com/a3538333/PS4-Games-Server-Plus">PS4 Games Server Plus</a>
+    <span>© 2026 e1z0 · <a href="https://github.com/a3538333/PS4-Games-Server-Plus/blob/main/LICENSE">GPLv2</a></span>
+  </footer>
+</body>
+</html>

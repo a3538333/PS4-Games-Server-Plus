@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -16,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"ps4server/internal/accounts"
 	"ps4server/internal/config"
 	"ps4server/internal/metadata"
 	"ps4server/internal/ps4"
@@ -35,26 +37,30 @@ type session struct {
 	CSRF    string
 	Expires time.Time
 	Setup   bool
+	User    accounts.Account
 }
 type attempt struct {
 	Count int
 	Since time.Time
 }
 type App struct {
-	mu       sync.Mutex
-	cfg      config.Config
-	initial  config.Config
-	path     string
-	engine   *scanner.Engine
-	token    string
-	sessions map[string]session
-	attempts map[string]attempt
-	ctx      context.Context
-	stop     context.CancelFunc
-	dataLock *storage.Lock
+	mu             sync.Mutex
+	cfg            config.Config
+	path           string
+	engine         *scanner.Engine
+	token          string
+	sessions       map[string]session
+	attempts       map[string]attempt
+	ctx            context.Context
+	stop           context.CancelFunc
+	dataLock       *storage.Lock
+	users          *accounts.Store
+	folderRevision uint64
+	scanQueue      scanQueue
 }
 
 func New(ctx context.Context, path string, c config.Config) (*App, error) {
+	c.ResolveStartup()
 	dataLock, err := storage.Acquire(filepath.Join(c.DataDir, ".writer.lock"))
 	if err != nil {
 		return nil, err
@@ -64,10 +70,15 @@ func New(ctx context.Context, path string, c config.Config) (*App, error) {
 		dataLock.Close()
 		return nil, err
 	}
+	users, err := accounts.Open(c.AccountDataDir())
+	if err != nil {
+		dataLock.Close()
+		return nil, fmt.Errorf("open user database: %w", err)
+	}
 	ctx, stop := context.WithCancel(ctx)
 	e.Enricher = metadata.New()
 	e.RestoreMetadata(ctx, c)
-	a := &App{cfg: c, initial: c, path: path, engine: e, ctx: ctx, stop: stop, dataLock: dataLock, sessions: map[string]session{}, attempts: map[string]attempt{}}
+	a := &App{cfg: c, path: path, engine: e, ctx: ctx, stop: stop, dataLock: dataLock, users: users, sessions: map[string]session{}, attempts: map[string]attempt{}}
 	if !c.Configured {
 		a.token = config.Token()
 	}
@@ -77,11 +88,12 @@ func New(ctx context.Context, path string, c config.Config) (*App, error) {
 // Close cancels jobs before releasing the data writer lock. Stop HTTP requests first.
 func (a *App) Close() error {
 	a.stop()
+	a.cancelScans()
 	engine := a.Engine()
 	engine.Cancel()
 	deadline := time.NewTimer(10 * time.Second)
 	defer deadline.Stop()
-	for engine.Status().Running {
+	for engine.Status().Running || a.scansPending() {
 		select {
 		case <-deadline.C:
 			return fmt.Errorf("scan did not stop; data lock retained")
@@ -90,7 +102,7 @@ func (a *App) Close() error {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.dataLock.Close()
+	return errors.Join(a.users.Close(), a.dataLock.Close())
 }
 func (a *App) SetupToken() string      { a.mu.Lock(); defer a.mu.Unlock(); return a.token }
 func (a *App) Engine() *scanner.Engine { a.mu.Lock(); defer a.mu.Unlock(); return a.engine }
@@ -98,9 +110,6 @@ func (a *App) Config() config.Config {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	c := a.cfg
-	c.DataDir = a.initial.DataDir
-	c.Listen = a.initial.Listen
-	c.DownloadListen = a.initial.DownloadListen
 	return c
 }
 func (a *App) Schedule() {
@@ -108,8 +117,8 @@ func (a *App) Schedule() {
 }
 func (a *App) schedule(ticks <-chan time.Time, started time.Time) {
 	last := started
-	if c := a.Config(); c.Configured && c.Scan.Startup {
-		a.Engine().Start(a.ctx, c, false)
+	if c := a.Config(); c.Configured && c.Scan.Startup && len(c.EnabledMappings()) > 0 {
+		a.enqueueScans(c, nil, "startup", false)
 	}
 	for {
 		select {
@@ -121,8 +130,8 @@ func (a *App) schedule(ticks <-chan time.Time, started time.Time) {
 				return
 			}
 			c := a.Config()
-			if c.Configured && c.Scan.IntervalMinutes > 0 && now.Sub(last) >= time.Duration(c.Scan.IntervalMinutes)*time.Minute {
-				if a.Engine().Start(a.ctx, c, false) == nil {
+			if c.Configured && c.Scan.IntervalMinutes > 0 && len(c.EnabledMappings()) > 0 && now.Sub(last) >= time.Duration(c.Scan.IntervalMinutes)*time.Minute {
+				if a.enqueueScans(c, nil, "scheduled", false) == nil {
 					last = now
 				}
 			}
@@ -190,6 +199,10 @@ func (a *App) Handler(downloadOnly bool) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
+		if strings.HasPrefix(p, "/download/") {
+			a.browserDownload(w, r)
+			return
+		}
 		if strings.HasPrefix(p, "/api/v1/") {
 			w.Header().Set("Cache-Control", "no-store")
 			a.api(w, r)
@@ -199,12 +212,16 @@ func (a *App) Handler(downloadOnly bool) http.Handler {
 			fail(w, 405, "GET or HEAD required")
 			return
 		}
-		if p == "/" || p == "/library" || p == "/setup" || p == "/login" || p == "/admin" {
+		if p == "/" || p == "/library" || p == "/package" || p == "/setup" || p == "/login" || p == "/admin" {
 			c := a.Config()
 			if p == "/admin" {
 				s, ok := a.auth(r)
 				if !ok || s.Setup {
 					http.Redirect(w, r, "/login", 303)
+					return
+				}
+				if s.User.Role != accounts.Admin {
+					http.Redirect(w, r, "/library", http.StatusSeeOther)
 					return
 				}
 			}
@@ -215,7 +232,8 @@ func (a *App) Handler(downloadOnly bool) http.Handler {
 			a.asset(w, r, "index.html")
 			return
 		}
-		if p == "/app.js" || p == "/style.css" || p == "/fallback.svg" {
+		switch p {
+		case "/app.js", "/i18n.js", "/style.css", "/fallback.svg":
 			a.asset(w, r, p[1:])
 			return
 		}
@@ -254,12 +272,16 @@ func (a *App) asset(w http.ResponseWriter, r *http.Request, name string) {
 	http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(b))
 }
 func (a *App) auth(r *http.Request) (session, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.authLocked(r)
+}
+
+func (a *App) authLocked(r *http.Request) (session, bool) {
 	cookie, e := r.Cookie("ps4_session")
 	if e != nil {
 		return session{}, false
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
 	s, ok := a.sessions[cookie.Value]
 	if !ok || time.Now().After(s.Expires) {
 		delete(a.sessions, cookie.Value)
@@ -267,7 +289,7 @@ func (a *App) auth(r *http.Request) (session, bool) {
 	}
 	return s, true
 }
-func (a *App) newSessionLocked(w http.ResponseWriter, r *http.Request, setup bool) session {
+func (a *App) newSessionLocked(w http.ResponseWriter, r *http.Request, setup bool, user accounts.Account) session {
 	for k, v := range a.sessions {
 		if time.Now().After(v.Expires) {
 			delete(a.sessions, k)
@@ -280,7 +302,8 @@ func (a *App) newSessionLocked(w http.ResponseWriter, r *http.Request, setup boo
 		delete(a.sessions, old.Value)
 	}
 	id := config.Token()
-	s := session{CSRF: config.Token(), Expires: time.Now().Add(12 * time.Hour), Setup: setup}
+	user.Hash = ""
+	s := session{CSRF: config.Token(), Expires: time.Now().Add(12 * time.Hour), Setup: setup, User: user}
 	a.sessions[id] = s
 	http.SetCookie(w, &http.Cookie{Name: "ps4_session", Value: id, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil || strings.HasPrefix(a.cfg.PublicURL, "https://"), MaxAge: 43200})
 	return s
@@ -300,12 +323,15 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if route == "library/status" && r.Method == "GET" {
-		j := a.Engine().Status()
-		// Public library progress deliberately omits server paths and private errors.
-		jsonOut(w, 200, map[string]any{"running": j.Running, "phase": j.Phase,
-			"visited": j.Visited, "total": j.Total, "metadata_done": j.MetadataDone,
-			"metadata_total": j.MetadataTotal, "packages": len(a.Engine().Snapshot()),
-			"warnings": len(j.Errors), "cancelled": j.Cancelled, "finished": j.Finished})
+		a.mu.Lock()
+		c, engine, revision := a.cfg, a.engine, a.folderRevision
+		a.mu.Unlock()
+		packages, catalogRevision := engine.LibrarySummary(c)
+		jsonOut(w, 200, map[string]any{"packages": packages, "revision": catalogRevision, "folder_revision": revision})
+		return
+	}
+	if route == "package" && r.Method == http.MethodGet {
+		a.packageDetails(w, r, false)
 		return
 	}
 	if route == "library" && r.Method == "GET" {
@@ -328,7 +354,7 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 			fail(w, 403, "invalid or expired setup token")
 			return
 		}
-		s := a.newSessionLocked(w, r, true)
+		s := a.newSessionLocked(w, r, true, accounts.Account{})
 		a.mu.Unlock()
 		jsonOut(w, 200, map[string]any{"csrf": s.CSRF, "config": c, "igdb_secret_set": secretSet})
 		return
@@ -348,14 +374,33 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 	}
 	if route == "auth/session" && r.Method == "GET" {
 		c := a.Config()
-		jsonOut(w, 200, map[string]any{"csrf": s.CSRF, "setup": s.Setup, "config": c.Redacted(), "igdb_secret_set": c.IGDB.ClientSecret != ""})
+		result := map[string]any{"csrf": s.CSRF, "setup": s.Setup}
+		if s.Setup {
+			result["config"] = c.Redacted()
+		} else {
+			result["user"] = s.User
+		}
+		if s.Setup || s.User.Role == accounts.Admin {
+			result["igdb_secret_set"] = c.IGDB.ClientSecret != ""
+		}
+		jsonOut(w, 200, result)
+		return
+	}
+	if route == "auth/logout" && r.Method == "POST" {
+		a.mu.Lock()
+		if c, e := r.Cookie("ps4_session"); e == nil {
+			delete(a.sessions, c.Value)
+		}
+		a.mu.Unlock()
+		http.SetCookie(w, &http.Cookie{Name: "ps4_session", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+		jsonOut(w, 200, map[string]bool{"ok": true})
 		return
 	}
 	if route == "setup" && r.Method == "PUT" && s.Setup {
 		a.settings(w, r, true)
 		return
 	}
-	if route == "directories" && r.Method == "GET" {
+	if route == "directories" && r.Method == "GET" && (s.Setup || s.User.Role == accounts.Admin) {
 		a.directories(w, r)
 		return
 	}
@@ -363,29 +408,26 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "complete setup first")
 		return
 	}
+	if route == "auth/password" && r.Method == "PUT" {
+		a.changePassword(w, r)
+		return
+	}
+	if s.User.Role != accounts.Admin {
+		fail(w, 403, "administrator access required")
+		return
+	}
 	switch route {
-	case "favorites":
-		if r.Method == "PUT" {
-			var b struct {
-				PackageURL string `json:"package_url"`
-				Favorite   *bool  `json:"is_favorite"`
-			}
-			if !decode(w, r, &b) {
-				return
-			}
-			if b.PackageURL == "" || b.Favorite == nil {
-				fail(w, 400, "package_url and is_favorite are required")
-				return
-			}
-			if err := a.Engine().SetFavorite(a.Config(), b.PackageURL, *b.Favorite); err != nil {
-				if err == scanner.ErrPackageNotFound {
-					fail(w, 404, err.Error())
-				} else {
-					fail(w, 500, "Could not save favorite. Check server storage permissions and free space.")
-				}
-				return
-			}
-			jsonOut(w, 200, map[string]bool{"is_favorite": *b.Favorite})
+	case "package/metadata":
+		if r.Method == http.MethodGet {
+			a.packageDetails(w, r, true)
+			return
+		}
+	case "users":
+		a.manageUsers(w, r)
+		return
+	case "users/reset-password":
+		if r.Method == http.MethodPost {
+			a.resetUserPassword(w, r)
 			return
 		}
 	case "exclusions":
@@ -412,17 +454,6 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 			jsonOut(w, 200, map[string]bool{"is_excluded": *b.Excluded})
 			return
 		}
-	case "auth/logout":
-		if r.Method == "POST" {
-			a.mu.Lock()
-			if c, e := r.Cookie("ps4_session"); e == nil {
-				delete(a.sessions, c.Value)
-			}
-			a.mu.Unlock()
-			http.SetCookie(w, &http.Cookie{Name: "ps4_session", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode})
-			jsonOut(w, 200, map[string]bool{"ok": true})
-			return
-		}
 	case "settings":
 		if r.Method == "GET" {
 			a.mu.Lock()
@@ -435,12 +466,19 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 			a.settings(w, r, false)
 			return
 		}
+	case "folders":
+		a.folders(w, r)
+		return
+	case "scan/schedule":
+		if r.Method == "PUT" {
+			a.scanSchedule(w, r)
+			return
+		}
 	case "status":
 		if r.Method == "GET" {
 			a.mu.Lock()
-			restart := a.cfg.Listen != a.initial.Listen || a.cfg.DownloadListen != a.initial.DownloadListen || a.cfg.DataDir != a.initial.DataDir
 			a.mu.Unlock()
-			jsonOut(w, 200, map[string]any{"scan": a.Engine().Status(), "packages": len(a.Engine().Snapshot()), "restart_required": restart})
+			jsonOut(w, 200, map[string]any{"scan": a.Engine().Status(), "folder_scans": a.scanJobs(), "packages": len(a.Engine().PublishedPackages(a.Config())), "restart_required": false})
 			return
 		}
 	case "logs":
@@ -448,15 +486,21 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 			jsonOut(w, 200, a.Engine().Logs())
 			return
 		}
+	case "scan/failures":
+		if r.Method == "GET" {
+			jsonOut(w, 200, a.Engine().Failures())
+			return
+		}
 	case "scan":
 		if r.Method == "POST" {
 			var b struct {
-				Force bool `json:"force"`
+				Force   bool     `json:"force"`
+				Folders []string `json:"folders"`
 			}
 			if !decode(w, r, &b) {
 				return
 			}
-			if e := a.Engine().Start(a.ctx, a.Config(), b.Force); e != nil {
+			if e := a.enqueueScans(a.Config(), b.Folders, "manual", b.Force); e != nil {
 				fail(w, 409, e.Error())
 				return
 			}
@@ -465,6 +509,7 @@ func (a *App) api(w http.ResponseWriter, r *http.Request) {
 		}
 	case "scan/cancel":
 		if r.Method == "POST" {
+			a.cancelScans()
 			a.Engine().Cancel()
 			jsonOut(w, 200, map[string]bool{"cancelled": true})
 			return
@@ -502,22 +547,28 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 	}
 	x.Count++
 	a.attempts[ip] = x
-	c := a.cfg
+	user, found, err := a.findUserLocked(b.Username)
+	configured := a.cfg.Configured
 	a.mu.Unlock()
-	if !c.Configured || b.Username != c.Admin.Username || !config.Verify(c.Admin.Hash, b.Password) {
+	if err != nil {
+		fail(w, 500, "could not read user accounts")
+		return
+	}
+	if !configured || !found || !config.Verify(user.Hash, b.Password) {
 		fail(w, 401, "invalid credentials")
 		return
 	}
 	a.mu.Lock()
-	if a.cfg.Admin.Username != c.Admin.Username || a.cfg.Admin.Hash != c.Admin.Hash || !a.cfg.Configured {
+	current, found, err := a.findUserLocked(b.Username)
+	if err != nil || !found || current.Hash != user.Hash || current.Role != user.Role || !a.cfg.Configured {
 		a.mu.Unlock()
 		fail(w, 401, "credentials changed; sign in again")
 		return
 	}
 	delete(a.attempts, ip)
-	s := a.newSessionLocked(w, r, false)
+	s := a.newSessionLocked(w, r, false, current)
 	a.mu.Unlock()
-	jsonOut(w, 200, map[string]string{"csrf": s.CSRF})
+	jsonOut(w, 200, map[string]any{"csrf": s.CSRF, "user": s.User})
 }
 func Writable(dir string) error {
 	if e := os.MkdirAll(dir, 0700); e != nil {
@@ -546,7 +597,37 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request, setup bool) {
 		return
 	}
 	old := a.cfg
-	if c.Admin.Password != "" {
+	c.KeepStartup(old)
+	if !setup {
+		actor, ok := a.authLocked(r)
+		if !ok || actor.User.Role != accounts.Admin {
+			fail(w, 403, "administrator access required")
+			return
+		}
+		if c.Admin.Username == "" && c.Admin.Password == "" {
+			c.Admin = old.Admin
+		}
+		if c.Admin.Username != old.Admin.Username || c.Admin.Password != "" {
+			if !actor.User.Primary {
+				fail(w, 403, "only the primary administrator can edit this account and its role is fixed")
+				return
+			}
+			if c.Admin.Username != old.Admin.Username {
+				_, found, err := a.users.Find(c.Admin.Username)
+				if err != nil || found {
+					fail(w, 409, "username already exists")
+					return
+				}
+			}
+		}
+		c.Admin.Name = old.Admin.Name
+	}
+	if setup && c.Admin.Password != "" {
+		if err := c.Admin.SetInitialPassword(c.Admin.Password); err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+	} else if c.Admin.Password != "" {
 		h, e := config.Hash(c.Admin.Password)
 		if e != nil {
 			fail(w, 400, e.Error())
@@ -581,57 +662,20 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request, setup bool) {
 			}
 		}
 	}
-	if e := Writable(c.DataDir); e != nil {
-		fail(w, 400, "Cannot write to data folder "+c.DataDir+". Choose writable storage and check the container UID/GID permissions.")
-		return
-	}
-	var engine *scanner.Engine
-	var replacementLock *storage.Lock
-	if setup && !a.dataLock.Matches(filepath.Join(c.DataDir, ".writer.lock")) {
-		var err error
-		replacementLock, err = storage.Acquire(filepath.Join(c.DataDir, ".writer.lock"))
-		if err != nil {
-			fail(w, 409, "data directory is in use by another process")
-			return
-		}
-		defer func() {
-			if replacementLock != nil {
-				replacementLock.Close()
-			}
-		}()
-	}
-	if setup {
-		var e error
-		engine, e = scanner.New(c)
-		if e != nil {
-			fail(w, 400, "cannot open data directory")
-			return
-		}
-		engine.Enricher = metadata.New()
-		engine.RestoreMetadata(a.ctx, c)
-	}
 	if e := config.Save(a.path, c); e != nil {
 		fail(w, 500, "could not persist settings")
 		return
 	}
 	a.cfg = c
+	a.folderRevision++
 	if setup {
-		// Setup can swap data engines, but the HTTP listeners are already bound.
-		a.initial.DataDir = c.DataDir
-		if replacementLock != nil {
-			a.dataLock.Close()
-			a.dataLock = replacementLock
-			replacementLock = nil
-		}
-		a.engine = engine
 		a.token = ""
 	}
 	changedCredentials := setup || c.Admin.Username != old.Admin.Username || c.Admin.Hash != old.Admin.Hash
 	if changedCredentials {
 		a.sessions = map[string]session{}
 	}
-	restart := c.Listen != a.initial.Listen || c.DownloadListen != a.initial.DownloadListen || c.DataDir != a.initial.DataDir
-	jsonOut(w, 200, map[string]any{"ok": true, "restart_required": restart, "login_required": changedCredentials})
+	jsonOut(w, 200, map[string]any{"ok": true, "restart_required": false, "login_required": changedCredentials})
 }
 func (a *App) directories(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Query().Get("path")
@@ -642,6 +686,7 @@ func (a *App) directories(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "absolute server path required")
 		return
 	}
+	p = filepath.Clean(p)
 	entries, e := os.ReadDir(p)
 	if e != nil {
 		fail(w, 400, "Cannot open "+p+". Check that the folder exists and the server can read it. In Docker, select a mounted container folder such as /packages.")
@@ -664,14 +709,36 @@ func (a *App) directories(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	jsonOut(w, 200, map[string]any{"path": p, "parent": filepath.Dir(p), "directories": dirs, "roots": roots, "path_help": "Paths belong to the server. In Docker use container paths; add host folders through Compose bind mounts."})
+	parent := filepath.Dir(p)
+	if parent == p {
+		parent = ""
+	}
+	jsonOut(w, 200, map[string]any{"path": p, "parent": parent, "directories": dirs, "roots": roots, "path_help": "Paths belong to the server. In Docker use container paths; add host folders through Compose bind mounts."})
 }
+func (a *App) packageDetails(w http.ResponseWriter, r *http.Request, technical bool) {
+	details, pkg, err := a.Engine().Details(a.Config(), r.URL.Query().Get("path"), technical)
+	if errors.Is(err, scanner.ErrPackageNotFound) {
+		fail(w, 404, "This package is no longer in the library.")
+		return
+	}
+	if err != nil {
+		fail(w, 500, "Could not load package details.")
+		return
+	}
+	if technical {
+		w.Header().Set("Cache-Control", "no-store")
+		jsonOut(w, 200, pkg)
+		return
+	}
+	jsonOut(w, 200, details)
+}
+
 func (a *App) overrides(w http.ResponseWriter, r *http.Request) {
 	dir := a.Config().DataDir
 	if r.Method == "GET" {
 		m, e := metadata.LoadOverrides(dir)
 		if e != nil {
-			fail(w, 500, "invalid overrides file")
+			fail(w, 500, "could not read metadata overrides")
 			return
 		}
 		jsonOut(w, 200, m)
@@ -681,7 +748,7 @@ func (a *App) overrides(w http.ResponseWriter, r *http.Request) {
 		fail(w, 405, "GET or PUT required")
 		return
 	}
-	var m map[string]map[string]any
+	var m map[string]metadata.Object
 	if !decode(w, r, &m) {
 		return
 	}
@@ -691,7 +758,7 @@ func (a *App) overrides(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if e := storage.JSON(filepath.Join(dir, "metadata-overrides.json"), m); e != nil {
+	if e := metadata.SaveOverrides(dir, m); e != nil {
 		fail(w, 500, "override write failed")
 		return
 	}
@@ -746,22 +813,7 @@ func (a *App) download(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.HasPrefix(p, "/pkg/") {
-		rel := strings.TrimPrefix(p, "/pkg/")
-		parts := strings.SplitN(rel, "/", 2)
-		if len(parts) != 2 {
-			http.NotFound(w, r)
-			return
-		}
-		for _, v := range a.Engine().Snapshot() {
-			if v.Mapping != parts[0] || v.Relative != parts[1] {
-				continue
-			}
-			// The published snapshot authorizes this root. Pending mapping edits
-			// must not break downloads belonging to the current/completing job.
-			serveFile(w, r, v.Root, v.Relative)
-			return
-		}
-		http.NotFound(w, r)
+		a.packageFile(w, r, strings.TrimPrefix(p, "/pkg/"), false)
 		return
 	}
 	rel := strings.TrimPrefix(p, "/covers/")
@@ -779,6 +831,37 @@ func (a *App) download(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	serveFile(w, r, c.CoversDir(), rel)
+}
+
+func (a *App) browserDownload(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		fail(w, 405, "GET or HEAD required")
+		return
+	}
+	if s, ok := a.auth(r); !ok || s.Setup {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	a.packageFile(w, r, strings.TrimPrefix(r.URL.Path, "/download/"), true)
+}
+
+func (a *App) packageFile(w http.ResponseWriter, r *http.Request, path string, attachment bool) {
+	parts := strings.SplitN(path, "/", 2)
+	if len(parts) == 2 {
+		for _, v := range a.Engine().PublishedPackages(a.Config()) {
+			if v.Mapping != parts[0] || v.Relative != parts[1] {
+				continue
+			}
+			if attachment {
+				w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filepath.Base(v.Relative)}))
+			}
+			// The published snapshot authorizes this root, even while mapping edits are pending.
+			serveFile(w, r, v.Root, v.Relative)
+			return
+		}
+	}
+	http.NotFound(w, r)
 }
 
 // CheckPath is used by CLI and setup to verify server-native directory access.

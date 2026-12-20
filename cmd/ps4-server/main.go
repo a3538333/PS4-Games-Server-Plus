@@ -24,7 +24,7 @@ import (
 	"time"
 )
 
-var version = "0.2.0"
+var version = "1.0.0"
 
 func main() {
 	if e := entry(); e != nil {
@@ -41,6 +41,22 @@ func entry() error {
 func run(args []string, in io.Reader, out io.Writer) error {
 	return runContext(context.Background(), args, in, out, nil)
 }
+
+func defaultConfigPath() string {
+	path := os.Getenv("PS4_CONFIG_PATH")
+	if path == "" {
+		return "config.json"
+	}
+	if path == "/data/config.json" {
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			if _, err := os.Stat("/config/config.json"); err == nil {
+				return "/config/config.json"
+			}
+		}
+	}
+	return path
+}
+
 func runContext(parent context.Context, args []string, in io.Reader, out io.Writer, ready func()) error {
 	if len(args) > 0 && args[0] == "service" {
 		return serviceCommand(args[1:], out)
@@ -52,7 +68,7 @@ func runContext(parent context.Context, args []string, in io.Reader, out io.Writ
 	}
 	f := flag.NewFlagSet("ps4-server", flag.ContinueOnError)
 	f.SetOutput(out)
-	path := f.String("config", "config.json", "configuration JSON path")
+	path := f.String("config", defaultConfigPath(), "configuration JSON path")
 	force := f.Bool("force", false, "force package metadata inspection (scan)")
 	healthURL := f.String("url", "", "health-check server URL")
 	if e := f.Parse(args); e != nil {
@@ -111,7 +127,13 @@ func runContext(parent context.Context, args []string, in io.Reader, out io.Writ
 			return errors.New("configuration already exists")
 		}
 	}
-	c, e := config.Load(*path, command != "validate" && command != "password-reset")
+	var c config.Config
+	var e error
+	if command == "" {
+		c, e = config.LoadForServer(*path)
+	} else {
+		c, e = config.Load(*path, command != "validate" && command != "password-reset")
+	}
 	if e != nil {
 		return e
 	}
@@ -121,7 +143,7 @@ func runContext(parent context.Context, args []string, in io.Reader, out io.Writ
 	}
 	switch command {
 	case "init":
-		fmt.Fprintln(out, "Created", abs, "— run ps4-server and open the setup URL.")
+		fmt.Fprintln(out, "Created", abs, "— run ps4-server and open the library.")
 		return nil
 	case "validate":
 		if _, e := os.Stat(*path); e != nil {
@@ -148,7 +170,7 @@ func runContext(parent context.Context, args []string, in io.Reader, out io.Writ
 		return nil
 	case "scan":
 		if !c.Configured {
-			return errors.New("complete setup or seed administrator credentials and a public URL first")
+			return errors.New("complete setup or seed administrator credentials first")
 		}
 		dataLock, err := storage.Acquire(filepath.Join(c.DataDir, ".writer.lock"))
 		if err != nil {

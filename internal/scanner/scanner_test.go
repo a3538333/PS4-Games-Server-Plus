@@ -15,7 +15,6 @@ import (
 	"ps4server/internal/ps4"
 	"ps4server/internal/storage"
 	"ps4server/internal/testpkg"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -34,6 +33,55 @@ func fixture(t *testing.T) (config.Config, string) {
 	c.Mappings = []config.Mapping{{ID: "games", Path: root, Category: "games", Enabled: true}}
 	return c, p
 }
+
+func TestPackageTypeUsesOnlyFirstDirectoryBelowTheMappingRoot(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "PS4")
+	c := config.Defaults()
+	c.PublicURL = "http://nas:8080"
+	c.DataDir = filepath.Join(dir, "data")
+	c.Mappings = []config.Mapping{{ID: "ps4", Name: "PS4", Path: root, Enabled: true}}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct{ path, sfo, want string }{
+		{"games/misplaced.pkg", "gp", "update"},
+		{"DLC/misplaced.pkg", "gd", "game"},
+		{"Archive/known.pkg", "ac", "dlc"},
+		{"games/Game/example.pkg", "", "game"},
+		{"Updates/Game/example.pkg", "xx", "update"},
+		{"DLC/Game/example.pkg", "", "dlc"},
+		{"Archive/DLC/nested.pkg", "", "unknown"},
+		{"patch/alias.pkg", "", "unknown"},
+		{"Games.pkg", "", "unknown"},
+	}
+	for _, tc := range cases {
+		path := filepath.Join(root, filepath.FromSlash(tc.path))
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, testpkg.Build(map[string]any{"CATEGORY": tc.sfo}), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	engine, err := New(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.Run(context.Background(), c, false); err != nil {
+		t.Fatal(err)
+	}
+	feeds := engine.Catalogs(c)
+	if len(feeds) != 1 || len(feeds["games"].Data) != len(cases) {
+		t.Fatalf("expected all %d packages on the games feed: %v", len(cases), feeds)
+	}
+	for _, tc := range cases {
+		url := PackageURL(c, Cached{Mapping: "ps4", Relative: tc.path})
+		if got := feeds["games"].Data[url].Type; got != tc.want {
+			t.Errorf("%s with category %q: got %s, want %s", tc.path, tc.sfo, got, tc.want)
+		}
+	}
+}
 func TestIncrementalRestartRemovalRepair(t *testing.T) {
 	c, p := fixture(t)
 	e, _ := New(c)
@@ -43,22 +91,18 @@ func TestIncrementalRestartRemovalRepair(t *testing.T) {
 	if e.Status().Inspected != 1 {
 		t.Fatal(e.Status())
 	}
-	cat := filepath.Join(c.DataDir, "catalogs", "games.json")
-	old := time.Unix(1000000, 0)
-	os.Chtimes(cat, old, old)
 	e, _ = New(c)
 	if err := e.Run(context.Background(), c, false); err != nil {
 		t.Fatal(err)
 	}
-	s, _ := os.Stat(cat)
-	if e.Status().Reused != 1 || !s.ModTime().Equal(old) {
-		t.Fatal(e.Status(), s.ModTime())
+	if e.Status().Reused != 1 {
+		t.Fatal(e.Status())
 	}
 	v := e.Snapshot()[0]
 	cover := coverPath(c, v)
 	os.WriteFile(cover, nil, 0600)
 	e.Run(context.Background(), c, false)
-	s, _ = os.Stat(cover)
+	s, _ := os.Stat(cover)
 	if s.Size() == 0 {
 		t.Fatal("cover not repaired")
 	}
@@ -321,9 +365,6 @@ func TestPublishedCatalogRefreshesWithoutMutatingPriorSnapshot(t *testing.T) {
 }
 
 func TestWriteFailureReportsErrorAndRetainsSnapshot(t *testing.T) {
-	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
-		t.Skip("requires Unix permission enforcement")
-	}
 	c, p := fixture(t)
 	e, _ := New(c)
 	if err := e.Run(context.Background(), c, false); err != nil {
@@ -331,9 +372,16 @@ func TestWriteFailureReportsErrorAndRetainsSnapshot(t *testing.T) {
 	}
 	before := string(e.MarshalSnapshot())
 	os.WriteFile(filepath.Join(filepath.Dir(p), "added.pkg"), testpkg.Build(map[string]any{"TITLE_ID": "CUSA54321"}), 0600)
-	catalogDir := filepath.Join(c.DataDir, "catalogs")
-	os.Chmod(catalogDir, 0500)
-	defer os.Chmod(catalogDir, 0700)
+	db, err := storage.OpenLibrary(c.DataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TRIGGER reject_publish BEFORE INSERT ON packages BEGIN
+		SELECT RAISE(ABORT, 'simulated write error');
+	END`); err != nil {
+		t.Fatal(err)
+	}
 	if err := e.Run(context.Background(), c, false); err == nil {
 		t.Fatal("write failure not returned")
 	}
@@ -393,9 +441,46 @@ func TestRestartCannotServeDisabledOrRepointedCachedRoots(t *testing.T) {
 	if err = disabled.Run(context.Background(), c, false); err != nil {
 		t.Fatal(err)
 	}
-	var catalog Catalog
-	if err = storage.Read(filepath.Join(c.DataDir, "catalogs", "games.json"), &catalog); err != nil || len(catalog.Data) != 0 || disabled.Status().Removed != 1 {
-		t.Fatal("retired catalog not cleared", err, disabled.Status())
+	if len(disabled.Catalogs(c)["games"].Data) != 0 {
+		t.Fatal("disabled mapping still appears in feed", disabled.Status())
+	}
+	c.Mappings[0].Enabled = true
+	if len(disabled.PublishedPackages(c)) != 1 || len(disabled.Catalogs(c)["games"].Data) != 1 {
+		t.Fatal("enabling a directory did not restore its cached library")
+	}
+}
+
+func TestScopedScanPreservesUnselectedFolders(t *testing.T) {
+	c, first := fixture(t)
+	otherRoot := t.TempDir()
+	other := filepath.Join(otherRoot, "existing.pkg")
+	if err := os.WriteFile(other, testpkg.Build(nil), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c.Mappings = append(c.Mappings, config.Mapping{ID: "other", Path: otherRoot, Enabled: true})
+	e, err := New(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Run(context.Background(), c, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(first); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(otherRoot, "new.pkg"), testpkg.Build(nil), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.StartMappings(context.Background(), c, false, []string{"games"}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for e.Status().Running && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	entries := e.PublishedPackages(c)
+	if e.Status().Phase != "complete" || len(entries) != 1 || entries[0].Relative != "existing.pkg" {
+		t.Fatal("scoping the scan changed an unselected folder", entries, e.Status())
 	}
 }
 

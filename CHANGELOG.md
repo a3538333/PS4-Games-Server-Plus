@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.0 — Server Plus
+
+- Add an English and Simplified Chinese web library with covers, search, package-type filters and related base game, update and DLC details.
+- Add administrator and regular accounts, password changes and administrator resets. Protect browser downloads, technical metadata and scan management with the appropriate role.
+- Add multiple package folders, manual, batch and scheduled scans, a failure history and a first-level folder fallback for unknown package types.
+- Store package metadata and relationships, IGDB caches and additional web accounts in SQLite. Import the supported legacy JSON caches on first use.
+- Embed 7-Zip in native releases and Docker builds. Optional archive import supports ZIP, 7z and common multipart RAR names, retains PKG and JSON, SHN and MC4 files, and deletes source archives after verification.
+- Publish Windows, macOS and Linux packages for amd64 and arm64, Docker image archives for both Linux architectures, checksums and a Synology Compose example.
+
 ## 0.2.0
 
 - Add administrator-only exclusion toggles and persistent is_excluded booleans. Excluded packages remain in web browsing and feeds for clients to filter.

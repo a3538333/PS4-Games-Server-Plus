@@ -1,16 +1,11 @@
-# Beginner setup
+# Quick start
 
-Download and unpack the release for your operating system. No Go, Node.js, Python or Docker is required for native use.
+[完整中文说明](https://github.com/a3538333/PS4-Games-Server-Plus/blob/main/README.zh-CN.md) · [Downloads](https://github.com/a3538333/PS4-Games-Server-Plus/releases)
 
-1. On Windows, double-click `ps4-server.exe`. On Linux/macOS, run `./ps4-server` in a terminal. Leave it running.
-2. Open the full **Setup** URL printed in the window, including `#token=...`. On another computer, substitute the server's address for `localhost`.
-3. Create your admin account, choose your package folder and writable data folder, and enter the LAN URL your PS4 can reach (for example `http://192.168.1.20:8080`). IGDB is optional.
-4. Save, sign in and start a scan. Open `/library` to browse games, descriptions and screenshots. Copy the Games feed URL into **PS4 Games Installer → Options → Settings → Games JSON URL**, then test and save it.
+1. Download the native Windows, macOS or Linux release and unpack it.
+2. Run **ps4-server.exe** on Windows or **./ps4-server** on Linux and macOS. 7-Zip is included.
+3. Open [http://localhost:8080](http://localhost:8080). Sign in with **admin / admin123** on a fresh installation.
+4. Open **Settings → Package folders**, add the directory containing your PKGs, then scan.
+5. Copy the Games feed from **Connect PS4** in the web library into **Games JSON URL** in [PS4 Games Installer Plus](https://github.com/a3538333/PS4-Games-Installer-Plus), then test and save.
 
-Full illustrated instructions, a NAS Compose example and the folder layout are in the [beginner README](https://github.com/e1z0/PS4-Games-Server/blob/main/README.md).
-
-- [Windows EXE, firewall and automatic service](https://github.com/e1z0/PS4-Games-Server/blob/main/WINDOWS.md)
-- [Expert settings, IGDB, extra folders, backups and troubleshooting](https://github.com/e1z0/PS4-Games-Server/blob/main/EXPERT.md)
-- [Developer builds, tests and releases](https://github.com/e1z0/PS4-Games-Server/blob/main/DEVELOPER.md)
-
-Configuration and generated materials are saved separately from packages. Keep your PC/NAS running while the PS4 downloads. The server and package/artwork URLs must be reachable from the console; administration requires login, feeds/downloads do not.
+The [full README](https://github.com/a3538333/PS4-Games-Server-Plus) covers the library, archive extraction, Docker and Synology setup. The [Windows guide](https://github.com/a3538333/PS4-Games-Server-Plus/blob/main/WINDOWS.md) covers the firewall and Windows service setup.

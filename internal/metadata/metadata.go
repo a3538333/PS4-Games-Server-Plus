@@ -3,6 +3,7 @@ package metadata
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -253,14 +254,40 @@ func (s *Service) lookup(ctx context.Context, c config.IGDB, title string) (Obje
 	}
 	return MapGame(games[0]), nil
 }
-func LoadOverrides(dir string) (map[string]Object, error) {
-	m := map[string]Object{}
-	e := storage.Read(filepath.Join(dir, "metadata-overrides.json"), &m)
-	if errors.Is(e, os.ErrNotExist) {
-		e = nil
+func openMetadata(dir string) (*sql.DB, error) {
+	db, err := storage.OpenLibrary(dir)
+	if err == nil {
+		if err = storage.InitLibrary(db); err != nil {
+			db.Close()
+		}
 	}
-	return m, e
+	return db, err
 }
+
+func LoadOverrides(dir string) (map[string]Object, error) {
+	db, err := openMetadata(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	return readOverrides(db, dir)
+}
+
+func readOverrides(db *sql.DB, dir string) (map[string]Object, error) {
+	overrides := map[string]Object{}
+	err := storage.ReadLibraryValue(db, dir, "metadata-overrides", &overrides)
+	return overrides, err
+}
+
+func SaveOverrides(dir string, overrides map[string]Object) error {
+	db, err := openMetadata(dir)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return storage.WriteLibraryValue(db, "metadata-overrides", overrides)
+}
+
 func (s *Service) Enrich(ctx context.Context, c config.Config, entries []scanner.Cached) (map[string]Object, []string, error) {
 	return s.EnrichWithProgress(ctx, c, entries, nil)
 }
@@ -275,8 +302,13 @@ func (s *Service) Restore(ctx context.Context, c config.Config, entries []scanne
 	return s.enrich(ctx, c, entries, nil, false)
 }
 func (s *Service) enrich(ctx context.Context, c config.Config, entries []scanner.Cached, progress func(int, int, string), validateImages bool) (result map[string]Object, warnings []string, resultErr error) {
+	db, err := openMetadata(c.DataDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer db.Close()
 	cache := Cache{Version: 1, Titles: map[string]Entry{}}
-	if e := storage.Read(filepath.Join(c.DataDir, "metadata-cache.json"), &cache); e != nil && !errors.Is(e, os.ErrNotExist) {
+	if err := storage.ReadLibraryValue(db, c.DataDir, "metadata-cache", &cache); err != nil {
 		return nil, nil, errors.New("invalid metadata cache")
 	}
 	if cache.Version != 1 || cache.Titles == nil {
@@ -289,12 +321,12 @@ func (s *Service) enrich(ctx context.Context, c config.Config, entries []scanner
 	// is cancelled. Restore is read-only and never records unvalidated images.
 	if validateImages {
 		defer func() {
-			if err := storage.JSON(filepath.Join(c.DataDir, "metadata-cache.json"), cache); err != nil && resultErr == nil {
+			if err := storage.WriteLibraryValue(db, "metadata-cache", cache); err != nil && resultErr == nil {
 				resultErr = err
 			}
 		}()
 	}
-	overrides, e := LoadOverrides(c.DataDir)
+	overrides, e := readOverrides(db, c.DataDir)
 	if e != nil {
 		return nil, nil, e
 	}
@@ -305,7 +337,7 @@ func (s *Service) enrich(ctx context.Context, c config.Config, entries []scanner
 			if _, ok := titles[id]; !ok {
 				titles[id] = ""
 			}
-			if ps4.Classify(v.Package.Category, v.Category) == "game" {
+			if v.PackageType() == "game" {
 				titles[id] = v.Package.Title
 			}
 		}
@@ -366,7 +398,7 @@ func (s *Service) enrich(ctx context.Context, c config.Config, entries []scanner
 				cache.Titles[id] = entry
 				// Checkpoint before downloading screenshots or looking up another
 				// title, so an interrupted initial scan does not fetch it again.
-				if err := storage.JSON(filepath.Join(c.DataDir, "metadata-cache.json"), cache); err != nil {
+				if err := storage.WriteLibraryValue(db, "metadata-cache", cache); err != nil {
 					return nil, warnings, err
 				}
 			}

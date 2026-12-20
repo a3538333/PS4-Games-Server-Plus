@@ -15,6 +15,7 @@ import (
 	"ps4server/internal/config"
 	"ps4server/internal/ps4"
 	"ps4server/internal/storage"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -51,6 +52,18 @@ type Cached struct {
 	Package   ps4.Package `json:"package"`
 	Release   string      `json:"release"`
 }
+
+// PackageType uses the built-in folder's type when the package metadata is unknown.
+func (v Cached) PackageType() string {
+	kind := ps4.Classify(v.Package.Category)
+	if kind == "unknown" {
+		if _, fallback := config.BuiltInForPath(v.Relative); fallback != "" {
+			return fallback
+		}
+	}
+	return kind
+}
+
 type State struct {
 	Version int      `json:"version"`
 	Entries []Cached `json:"entries"`
@@ -83,7 +96,6 @@ type ProgressEnricher interface {
 type Engine struct {
 	mu              sync.RWMutex
 	catalogMu       sync.Mutex
-	favorites       map[string]bool
 	exclusions      map[string]bool
 	catalogKey      string
 	catalogRevision uint64
@@ -97,42 +109,30 @@ type Engine struct {
 	metadata        map[string]map[string]any
 	Enricher        Enricher
 	inspect         func(string) (ps4.Package, error)
+	failureMu       sync.Mutex
+	failures        map[string]PackageFailure
+	failuresDirty   bool
 }
 
 func New(c config.Config) (*Engine, error) {
-	s := State{Version: 1, Entries: []Cached{}}
-	e := storage.Read(filepath.Join(c.DataDir, "scan-cache.json"), &s)
-	if e != nil && !errors.Is(e, os.ErrNotExist) {
-		return nil, fmt.Errorf("read scan cache: %w", e)
+	loaded, err := loadPackages(c.DataDir)
+	if err != nil {
+		return nil, fmt.Errorf("read package database: %w", err)
 	}
-	if s.Version != 1 {
-		return nil, errors.New("unsupported scan cache version")
-	}
+	s := State{Version: 1, Entries: loaded}
 	// A restarted process must never serve a cached root that the current
 	// configuration no longer enables. Live changes publish with the next scan.
-	allowed := map[string]string{}
-	for _, m := range c.Mappings {
-		if m.Enabled {
-			allowed[m.ID] = m.Path
-		}
-	}
+	allowed := c.EnabledMappings()
 	entries := s.Entries[:0]
 	var retired []Cached
 	for _, entry := range s.Entries {
-		if root, ok := allowed[entry.Mapping]; ok && root == entry.Root {
+		if mapping, ok := allowed[entry.Mapping]; ok && mapping.Path == entry.Root && mapping.AllowsPath(entry.Relative) {
 			entries = append(entries, entry)
 		} else {
 			retired = append(retired, entry)
 		}
 	}
 	s.Entries = entries
-	favorites := map[string]bool{}
-	if err := storage.Read(filepath.Join(c.DataDir, "favorites.json"), &favorites); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("read favorites: %w", err)
-	}
-	if favorites == nil {
-		favorites = map[string]bool{}
-	}
 	exclusions := map[string]bool{}
 	if err := storage.Read(filepath.Join(c.DataDir, "exclusions.json"), &exclusions); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("read exclusions: %w", err)
@@ -140,7 +140,11 @@ func New(c config.Config) (*Engine, error) {
 	if exclusions == nil {
 		exclusions = map[string]bool{}
 	}
-	return &Engine{state: s, retired: retired, favorites: favorites, exclusions: exclusions, metadata: map[string]map[string]any{}, inspect: ps4.Inspect}, nil
+	failures, err := loadFailures(c.DataDir)
+	if err != nil {
+		return nil, err
+	}
+	return &Engine{state: s, retired: retired, exclusions: exclusions, metadata: map[string]map[string]any{}, inspect: ps4.Inspect, failures: failures}, nil
 }
 func (e *Engine) Log(s string) {
 	e.mu.Lock()
@@ -167,6 +171,36 @@ func (e *Engine) Snapshot() []Cached {
 	defer e.mu.RUnlock()
 	return append([]Cached{}, e.state.Entries...)
 }
+
+// PublishedPackages applies the current switches even while an older scan is running.
+func (e *Engine) PublishedPackages(c config.Config) []Cached {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.publishedPackagesLocked(c)
+}
+
+// LibrarySummary lets the browser refresh its catalog without exposing scan activity.
+func (e *Engine) LibrarySummary(c config.Config) (int, uint64) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return len(e.publishedPackagesLocked(c)), e.revision
+}
+
+func (e *Engine) publishedPackagesLocked(c config.Config) []Cached {
+	enabled := c.EnabledMappings()
+	visible := make([]Cached, 0, len(e.state.Entries))
+	for _, v := range e.state.Entries {
+		if m, ok := enabled[v.Mapping]; ok && m.AllowsPath(v.Relative) {
+			visible = append(visible, v)
+		}
+	}
+	for _, v := range e.retired {
+		if m, ok := enabled[v.Mapping]; ok && m.Path == v.Root && m.AllowsPath(v.Relative) {
+			visible = append(visible, v)
+		}
+	}
+	return visible
+}
 func (e *Engine) Cancel() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -185,19 +219,54 @@ func (e *Engine) begin(ctx context.Context) (context.Context, error) {
 	return ctx, nil
 }
 func (e *Engine) Start(ctx context.Context, c config.Config, force bool) error {
-	ctx, err := e.begin(ctx)
+	return e.StartMappings(ctx, c, force, nil)
+}
+
+// StartMappings scans only the selected enabled mappings. A nil selection scans all enabled folders.
+func (e *Engine) StartMappings(ctx context.Context, c config.Config, force bool, ids []string) error {
+	selected, err := scanSelection(c, ids)
 	if err != nil {
 		return err
 	}
-	go e.run(ctx, c, force)
+	ctx, err = e.begin(ctx)
+	if err != nil {
+		return err
+	}
+	go e.run(ctx, c, force, selected)
 	return nil
 }
 func (e *Engine) Run(ctx context.Context, c config.Config, force bool) error {
-	ctx, err := e.begin(ctx)
+	return e.RunMappings(ctx, c, force, nil)
+}
+
+func (e *Engine) RunMappings(ctx context.Context, c config.Config, force bool, ids []string) error {
+	selected, err := scanSelection(c, ids)
 	if err != nil {
 		return err
 	}
-	return e.run(ctx, c, force)
+	ctx, err = e.begin(ctx)
+	if err != nil {
+		return err
+	}
+	return e.run(ctx, c, force, selected)
+}
+
+func scanSelection(c config.Config, ids []string) (map[string]bool, error) {
+	if ids == nil {
+		return nil, nil
+	}
+	if len(ids) == 0 {
+		return nil, errors.New("select at least one enabled folder")
+	}
+	enabled := c.EnabledScanFolders()
+	selected := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if !enabled[id] {
+			return nil, errors.New("selected folder is disabled or missing")
+		}
+		selected[id] = true
+	}
+	return selected, nil
 }
 func (e *Engine) issue(s string) {
 	e.mu.Lock()
@@ -209,8 +278,23 @@ func same(v Cached, s fs.FileInfo) bool {
 	return v.Size == s.Size() && v.Modified == s.ModTime().UnixNano() && v.Change == storage.ChangeStamp(s)
 }
 func key(m, rel string) string { return m + "/" + rel }
-func (e *Engine) run(ctx context.Context, c config.Config, force bool) (result error) {
+
+func scanIncludes(m config.Mapping, rel string, selected map[string]bool) bool {
+	if !m.AllowsPath(rel) {
+		return false
+	}
+	if selected == nil || selected[m.ID] {
+		return true
+	}
+	folder, _ := config.BuiltInForPath(rel)
+	return folder != "" && selected[m.ID+":"+folder]
+}
+
+func (e *Engine) run(ctx context.Context, c config.Config, force bool, selected map[string]bool) (result error) {
 	defer func() {
+		if err := e.saveFailures(c.DataDir); err != nil {
+			e.issue("Cannot save failed package history: " + err.Error())
+		}
 		if result != nil && ctx.Err() == nil {
 			e.issue("scan failed: " + result.Error())
 		}
@@ -246,11 +330,32 @@ func (e *Engine) run(ctx context.Context, c config.Config, force bool) (result e
 	next := []Cached{}
 	retained := map[string]bool{}
 	seen := map[string]bool{}
+	enabled := c.EnabledMappings()
+	if selected != nil {
+		for _, v := range old {
+			if m, ok := enabled[v.Mapping]; ok && m.Path == v.Root && m.AllowsPath(v.Relative) && !scanIncludes(m, v.Relative, selected) {
+				next = append(next, v)
+				retained[key(v.Mapping, v.Relative)] = true
+				if v.Canonical != "" {
+					seen[v.Canonical] = true
+				}
+			}
+		}
+	}
 	mappings := append([]config.Mapping{}, c.Mappings...)
 	sort.Slice(mappings, func(i, j int) bool { return mappings[i].ID < mappings[j].ID })
 	for _, m := range mappings {
 		if !m.Enabled {
 			continue
+		}
+		if selected != nil && !selected[m.ID] {
+			included := false
+			for _, folder := range m.BuiltInFolders() {
+				included = included || selected[folder.ID]
+			}
+			if !included {
+				continue
+			}
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -266,7 +371,7 @@ func (e *Engine) run(ctx context.Context, c config.Config, force bool) (result e
 				err = fs.ErrInvalid
 			}
 		}
-		var paths []string
+		var paths, archives []string
 		if err == nil {
 			err = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
 				if ctx.Err() != nil {
@@ -275,11 +380,26 @@ func (e *Engine) run(ctx context.Context, c config.Config, force bool) (result e
 				if walkErr != nil {
 					return walkErr
 				}
-				if d.IsDir() {
+				if p == root {
 					return nil
 				}
-				if strings.EqualFold(filepath.Ext(p), ".pkg") {
-					paths = append(paths, p)
+				rel, err := filepath.Rel(root, p)
+				if err != nil {
+					return err
+				}
+				rel = filepath.ToSlash(rel)
+				if d.IsDir() {
+					if strings.HasPrefix(d.Name(), extractPrefix) || !scanIncludes(m, rel+"/", selected) {
+						return filepath.SkipDir
+					}
+					return nil
+				}
+				if scanIncludes(m, rel, selected) {
+					if strings.EqualFold(filepath.Ext(p), ".pkg") {
+						paths = append(paths, p)
+					} else if m.AutoExtract && d.Type().IsRegular() && isArchive(d.Name()) {
+						archives = append(archives, p)
+					}
 				}
 				return nil
 			})
@@ -290,12 +410,21 @@ func (e *Engine) run(ctx context.Context, c config.Config, force bool) (result e
 			}
 			e.issue(fmt.Sprintf("Folder %s (%s) is unavailable: %v. Keeping its previous packages.", m.ID, m.Path, err))
 			for _, v := range old {
-				if v.Mapping == m.ID && v.Root == m.Path {
+				if v.Mapping == m.ID && v.Root == m.Path && scanIncludes(m, v.Relative, selected) {
 					next = append(next, v)
 					retained[key(v.Mapping, v.Relative)] = true
 				}
 			}
 			continue
+		}
+		if len(archives) > 0 {
+			extracted, err := e.importArchives(ctx, c, m, root, archives)
+			if err != nil {
+				return err
+			}
+			paths = append(paths, extracted...)
+			sort.Strings(paths)
+			paths = slices.Compact(paths)
 		}
 		e.mu.Lock()
 		e.job.Total += len(paths)
@@ -312,6 +441,7 @@ func (e *Engine) run(ctx context.Context, c config.Config, force bool) (result e
 			e.mu.Unlock()
 			canonical, err := storage.Resolve(root, rel)
 			if err != nil {
+				e.packageFailed(m, rel, path, "Package path is outside the accessible folder: "+err.Error())
 				e.issue("mapping " + m.ID + ": excluded unsafe path " + rel)
 				continue
 			}
@@ -321,12 +451,17 @@ func (e *Engine) run(ctx context.Context, c config.Config, force bool) (result e
 			seen[canonical] = true
 			s, err := os.Stat(canonical)
 			if err != nil || !s.Mode().IsRegular() {
+				reason := "File is not a regular package"
+				if err != nil {
+					reason = err.Error()
+				}
+				e.packageFailed(m, rel, canonical, reason)
 				e.issue("file unavailable: " + rel)
 				continue
 			}
 			prev, exists := oldMap[key(m.ID, rel)]
 			reuse := exists && prev.Root == m.Path && same(prev, s) && !force
-			v := Cached{Canonical: canonical, Mapping: m.ID, Root: m.Path, Relative: rel, Category: m.Category, Size: s.Size(), Modified: s.ModTime().UnixNano(), Change: storage.ChangeStamp(s), Release: s.ModTime().Format("01-02-2006")}
+			v := Cached{Canonical: canonical, Mapping: m.ID, Root: m.Path, Relative: rel, Category: m.FeedCategory(), Size: s.Size(), Modified: s.ModTime().UnixNano(), Change: storage.ChangeStamp(s), Release: s.ModTime().Format("01-02-2006")}
 			if reuse {
 				v.Package = prev.Package
 				v.Release = prev.Release
@@ -343,6 +478,7 @@ func (e *Engine) run(ctx context.Context, c config.Config, force bool) (result e
 			e.mu.Unlock()
 			after, statErr := os.Stat(canonical)
 			if statErr != nil || !same(v, after) {
+				e.packageFailed(m, rel, canonical, "File changed during scan")
 				e.issue("file changed during scan: " + rel)
 				if exists && prev.Root == m.Path {
 					next = append(next, prev)
@@ -351,9 +487,11 @@ func (e *Engine) run(ctx context.Context, c config.Config, force bool) (result e
 				continue
 			}
 			if err != nil {
+				e.packageFailed(m, rel, canonical, err.Error())
 				e.issue(fmt.Sprintf("Cannot read PS4 package %s: %v", rel, err))
 				continue
 			}
+			e.packageScanned(m, rel)
 			for _, warning := range v.Package.Warnings {
 				if reuse && strings.HasSuffix(warning, " additional encrypted CNT entries") {
 					continue
@@ -426,14 +564,23 @@ func (e *Engine) run(ctx context.Context, c config.Config, force bool) (result e
 	var enriched map[string]map[string]any
 	var warnings []string
 	var err error
+	metadataEntries := next
+	if selected != nil {
+		metadataEntries = []Cached{}
+		for _, v := range next {
+			if scanIncludes(enabled[v.Mapping], v.Relative, selected) {
+				metadataEntries = append(metadataEntries, v)
+			}
+		}
+	}
 	if progress, ok := e.Enricher.(ProgressEnricher); ok {
-		enriched, warnings, err = progress.EnrichWithProgress(ctx, c, next, func(done, total int, current string) {
+		enriched, warnings, err = progress.EnrichWithProgress(ctx, c, metadataEntries, func(done, total int, current string) {
 			e.mu.Lock()
 			e.job.MetadataDone, e.job.MetadataTotal, e.job.Current = done, total, current
 			e.mu.Unlock()
 		})
 	} else {
-		enriched, warnings, err = e.Enricher.Enrich(ctx, c, next)
+		enriched, warnings, err = e.Enricher.Enrich(ctx, c, metadataEntries)
 	}
 	for _, warning := range warnings {
 		e.issue(warning)
@@ -452,6 +599,13 @@ func (e *Engine) run(ctx context.Context, c config.Config, force bool) (result e
 		e.issue("Game details could not be refreshed; local packages remain available: " + err.Error())
 	}
 	if enriched != nil {
+		if selected != nil {
+			for id, details := range meta {
+				if _, updated := enriched[id]; !updated {
+					enriched[id] = details
+				}
+			}
+		}
 		meta = enriched
 	}
 	e.mu.Lock()
@@ -463,21 +617,31 @@ func (e *Engine) run(ctx context.Context, c config.Config, force bool) (result e
 
 func (e *Engine) publish(c config.Config, next, old []Cached, meta map[string]map[string]any) error {
 	// Validate covers before taking the publication lock. Existing catalog readers
-	// and favorite writes must remain available during slow NAS image work.
+	// and exclusion writes must remain available during slow NAS image work.
 	cats := Catalogs(c, next, meta)
 	e.catalogMu.Lock()
 	defer e.catalogMu.Unlock()
-	applyPreferences(c, cats, next, e.favorites, e.exclusions)
-	if err := writeCatalogs(c, cats, old); err != nil {
-		e.issue("Cannot save the catalog; check data-directory permissions and free space")
-		return err
+	applyExclusions(c, cats, next, e.exclusions)
+	mappings := make(map[string]config.Mapping, len(c.Mappings))
+	for _, mapping := range c.Mappings {
+		mappings[mapping.ID] = mapping
 	}
-	state := State{Version: 1, Entries: next}
-	if err := storage.JSON(filepath.Join(c.DataDir, "scan-cache.json"), state); err != nil {
+	var dormant []Cached
+	for _, v := range old {
+		if mapping, ok := mappings[v.Mapping]; ok && mapping.Path == v.Root && !mapping.AllowsPath(v.Relative) {
+			dormant = append(dormant, v)
+		}
+	}
+	entries := append(append([]Cached{}, next...), dormant...)
+	if err := savePackages(c.DataDir, entries); err != nil {
+		e.issue("Cannot save the package database; check data-directory permissions and free space")
 		return err
 	}
 	remaining := map[string]bool{}
 	for _, v := range next {
+		remaining[key(v.Mapping, v.Relative)] = true
+	}
+	for _, v := range dormant {
 		remaining[key(v.Mapping, v.Relative)] = true
 	}
 	removed := 0
@@ -487,8 +651,8 @@ func (e *Engine) publish(c config.Config, next, old []Cached, meta map[string]ma
 		}
 	}
 	e.mu.Lock()
-	e.state = state
-	e.retired = nil
+	e.state = State{Version: 1, Entries: next}
+	e.retired = dormant
 	e.metadata = meta
 	e.revision++
 	e.job.Removed = removed
@@ -517,7 +681,7 @@ func PackageURL(c config.Config, v Cached) string {
 }
 func CoverKey(v Cached) string {
 	k := v.Package.TitleID
-	if ps4.Classify(v.Package.Category, v.Category) == "dlc" {
+	if v.PackageType() == "dlc" {
 		k = v.Package.ContentID
 	}
 	if !config.SafeName.MatchString(k) {
@@ -546,11 +710,11 @@ func coverPath(c config.Config, v Cached) string {
 	}
 	categories := []string{"games", "apps", "updates", "DLC", "demos", "homebrew", "emulators", "themes", "PS1", "PS2", "PSP"}
 	for _, m := range c.Mappings {
-		categories = append(categories, m.Category)
+		categories = append(categories, m.FeedCategory())
 	}
 	sort.Strings(categories)
 	keys := []string{CoverKey(v)}
-	if ps4.Classify(v.Package.Category, v.Category) == "dlc" && config.SafeName.MatchString(v.Package.TitleID) {
+	if v.PackageType() == "dlc" && config.SafeName.MatchString(v.Package.TitleID) {
 		keys = append(keys, v.Package.TitleID)
 	}
 	for _, key := range keys {
@@ -582,13 +746,13 @@ func RecordFor(c config.Config, v Cached, meta map[string]map[string]any) Record
 		rel, _ := filepath.Rel(c.CoversDir(), p)
 		cover = c.Downloads() + "/covers/" + Escape(rel)
 	}
-	return Record{ps4.Region(v.Package.ContentID), ptr(v.Package.TitleID), ptr(v.Package.ContentID), ps4.Classify(v.Package.Category, v.Category), ptr(v.Package.Category), v.Package.Title, v.Package.Version, v.Release, strconv.FormatInt(v.Size, 10), false, false, v.Package.Firmware, &cover, meta[v.Package.TitleID]}
+	return Record{ps4.Region(v.Package.ContentID), ptr(v.Package.TitleID), ptr(v.Package.ContentID), v.PackageType(), ptr(v.Package.Category), v.Package.Title, v.Package.Version, v.Release, strconv.FormatInt(v.Size, 10), false, false, v.Package.Firmware, &cover, meta[v.Package.TitleID]}
 }
 func Catalogs(c config.Config, entries []Cached, meta map[string]map[string]any) map[string]Catalog {
 	out := map[string]Catalog{}
 	for _, m := range c.Mappings {
 		if m.Enabled {
-			out[m.Category] = Catalog{map[string]Record{}}
+			out[m.FeedCategory()] = Catalog{map[string]Record{}}
 		}
 	}
 	for _, v := range entries {
@@ -621,36 +785,15 @@ func (e *Engine) catalogsLocked(c config.Config) map[string]Catalog {
 		e.mu.RUnlock()
 		return e.published
 	}
-	entries := append([]Cached{}, e.state.Entries...)
+	entries := e.publishedPackagesLocked(c)
 	meta := e.metadata
 	e.mu.RUnlock()
 	cats := Catalogs(c, entries, meta)
-	applyPreferences(c, cats, entries, e.favorites, e.exclusions)
+	applyExclusions(c, cats, entries, e.exclusions)
 	e.published = cats
 	e.catalogKey = cacheKey
 	e.catalogRevision = revision
 	return cats
-}
-func writeCatalogs(c config.Config, cats map[string]Catalog, old []Cached) error {
-	// Retired category files must be cleared, without adding them to the live view.
-	disk := make(map[string]Catalog, len(cats))
-	for category, cat := range cats {
-		disk[category] = cat
-	}
-	for _, v := range old {
-		if _, ok := disk[v.Category]; !ok {
-			disk[v.Category] = Catalog{map[string]Record{}}
-		}
-	}
-	for cat, data := range disk {
-		if !config.SafeName.MatchString(cat) {
-			return errors.New("unsafe catalog name")
-		}
-		if err := storage.JSON(filepath.Join(c.DataDir, "catalogs", cat+".json"), data); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // MarshalSnapshot lets callers retain an independent immutable view for diagnostics.

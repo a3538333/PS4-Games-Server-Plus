@@ -196,7 +196,7 @@ func Parse(r io.ReaderAt, size int64) (Package, error) {
 	}
 	return p, nil
 }
-func Classify(category, folder string) string {
+func Classify(category string) string {
 	switch strings.ToLower(strings.TrimSpace(category)) {
 	case "gd", "gda", "gdo":
 		return "game"
@@ -204,15 +204,6 @@ func Classify(category, folder string) string {
 		return "update"
 	case "ac":
 		return "dlc"
-	case "":
-		switch strings.ToLower(folder) {
-		case "game", "games":
-			return "game"
-		case "updates", "update", "patch", "patches":
-			return "update"
-		case "dlc", "addons", "add-on", "add-ons", "addon":
-			return "dlc"
-		}
 	}
 	return "unknown"
 }

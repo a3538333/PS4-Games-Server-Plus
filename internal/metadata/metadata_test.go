@@ -23,6 +23,15 @@ import (
 	"time"
 )
 
+func readSavedCache(dir string, cache *Cache) error {
+	db, err := storage.OpenLibrary(dir)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return storage.ReadLibraryValue(db, dir, "metadata-cache", cache)
+}
+
 func TestCacheRenewalOfflineOverridesAndRepair(t *testing.T) {
 	var tokens, queries, images atomic.Int32
 	var offline atomic.Bool
@@ -111,11 +120,13 @@ func TestCacheRenewalOfflineOverridesAndRepair(t *testing.T) {
 		t.Fatal("offline lost metadata", e, warn)
 	}
 	cache := Cache{}
-	storage.Read(filepath.Join(c.DataDir, "metadata-cache.json"), &cache)
+	readSavedCache(c.DataDir, &cache)
 	if !cache.Titles["CUSA12345"].Found {
 		t.Fatal("network error cached negatively")
 	}
-	storage.JSON(filepath.Join(c.DataDir, "metadata-overrides.json"), map[string]Object{"CUSA12345": {"summary": "Manual"}})
+	if err := SaveOverrides(c.DataDir, map[string]Object{"CUSA12345": {"summary": "Manual"}}); err != nil {
+		t.Fatal(err)
+	}
 	out, _, _ = s.Enrich(context.Background(), c, entries)
 	if out["CUSA12345"]["summary"] != "Manual" {
 		t.Fatal("override missing")
@@ -204,7 +215,7 @@ func TestInvalidResponseAndUpdateOnlyDoNotNegativeCache(t *testing.T) {
 		}
 	}
 	cache := Cache{}
-	storage.Read(filepath.Join(c.DataDir, "metadata-cache.json"), &cache)
+	readSavedCache(c.DataDir, &cache)
 	if len(cache.Titles) != 0 {
 		t.Fatal("invalid response cached negatively")
 	}
@@ -270,7 +281,7 @@ func TestNegativeCacheExpiryAndFirstRequestOutage(t *testing.T) {
 		t.Fatal(err, warnings)
 	}
 	cache := Cache{}
-	storage.Read(filepath.Join(c.DataDir, "metadata-cache.json"), &cache)
+	readSavedCache(c.DataDir, &cache)
 	if _, present := cache.Titles["CUSA54321"]; present {
 		t.Fatal("fresh network failure became negative cache")
 	}
@@ -358,7 +369,7 @@ func TestCancelledBatchKeepsCompletedLookups(t *testing.T) {
 		t.Fatal("expected cancellation", err)
 	}
 	cache := Cache{}
-	if err := storage.Read(filepath.Join(c.DataDir, "metadata-cache.json"), &cache); err != nil || !cache.Titles["CUSA12345"].Found || len(cache.Titles) != 1 {
+	if err := readSavedCache(c.DataDir, &cache); err != nil || !cache.Titles["CUSA12345"].Found || len(cache.Titles) != 1 {
 		t.Fatal("completed lookup lost after cancellation", cache, err)
 	}
 	before := queries.Load()

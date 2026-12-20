@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"ps4server/internal/config"
@@ -91,11 +92,11 @@ func TestSetupAuthCSRFSettingsAndThrottle(t *testing.T) {
 	edited.Listen = ":9090"
 	edited.Scan.Startup = false
 	w = request(t, h, "PUT", "/api/v1/settings", edited, cookie, csrf)
-	if w.Code != 200 || !strings.Contains(w.Body.String(), `"restart_required":true`) {
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"restart_required":false`) {
 		t.Fatal(w.Body.String())
 	}
 	saved, err := config.Load(path, false)
-	if err != nil || saved.Scan.Startup || !config.Verify(saved.Admin.Hash, "very long test password") {
+	if err != nil || saved.Listen != c.Listen || saved.Scan.Startup || !config.Verify(saved.Admin.Hash, "very long test password") {
 		t.Fatal(saved, err)
 	}
 	w = request(t, h, "GET", "/api/v1/directories?path="+dir, nil, cookie, "")
@@ -237,7 +238,7 @@ func TestRasterFallbackForPS4(t *testing.T) {
 	}
 }
 
-func TestSetupListenerChangesRequireRestart(t *testing.T) {
+func TestSetupKeepsStartupListeners(t *testing.T) {
 	c := config.Defaults()
 	c.DataDir = t.TempDir()
 	a, err := New(context.Background(), filepath.Join(t.TempDir(), "c.json"), c)
@@ -257,8 +258,8 @@ func TestSetupListenerChangesRequireRestart(t *testing.T) {
 	c.Admin.Password = "setup test password"
 	c.PublicURL = "http://nas:8081"
 	w := request(t, h, "PUT", "/api/v1/setup", c, cookie, token)
-	if w.Code != 200 || !strings.Contains(w.Body.String(), `"restart_required":true`) {
-		t.Fatal("setup falsely applied listeners", w.Code, w.Body.String())
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"restart_required":false`) {
+		t.Fatal("setup rejected startup-owned fields", w.Code, w.Body.String())
 	}
 	if a.Config().Listen != ":8080" || a.Config().DownloadListen != "" {
 		t.Fatal("runtime listeners changed without binding")
@@ -315,10 +316,12 @@ func TestDirectoryBrowserStartsAtNativePath(t *testing.T) {
 	h := a.Handler(false)
 	cookie, _ := authInfo(t, request(t, h, "POST", "/api/v1/setup/open", map[string]string{"token": a.SetupToken()}, nil, ""))
 	w := request(t, h, "GET", "/api/v1/directories", nil, cookie, "")
-	var body struct {
-		Path  string   `json:"path"`
-		Roots []string `json:"roots"`
+	type directoryView struct {
+		Path   string   `json:"path"`
+		Parent string   `json:"parent"`
+		Roots  []string `json:"roots"`
 	}
+	var body directoryView
 	json.Unmarshal(w.Body.Bytes(), &body)
 	if w.Code != 200 || !filepath.IsAbs(body.Path) || len(body.Roots) == 0 {
 		t.Fatal(w.Code, w.Body.String())
@@ -326,9 +329,20 @@ func TestDirectoryBrowserStartsAtNativePath(t *testing.T) {
 	if w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal("authenticated data is cacheable")
 	}
+	root := filepath.VolumeName(body.Path) + string(filepath.Separator)
+	for _, want := range []directoryView{
+		{Path: root},
+		{Path: c.DataDir, Parent: filepath.Dir(c.DataDir)},
+	} {
+		w = request(t, h, "GET", "/api/v1/directories?path="+url.QueryEscape(want.Path), nil, cookie, "")
+		var got directoryView
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != 200 || got.Path != want.Path || got.Parent != want.Parent {
+			t.Fatalf("directory %q: want parent %q, got %d %s", want.Path, want.Parent, w.Code, w.Body.String())
+		}
+	}
 }
 
-func TestExclusiveDataWriterAndSetupLockTransfer(t *testing.T) {
+func TestExclusiveDataWriterAndFixedSetupDirectory(t *testing.T) {
 	c := config.Defaults()
 	c.DataDir = t.TempDir()
 	path := filepath.Join(t.TempDir(), "c.json")
@@ -354,25 +368,21 @@ func TestExclusiveDataWriterAndSetupLockTransfer(t *testing.T) {
 	c.Admin.Password = "setup lock password"
 	c.PublicURL = "http://nas:8080"
 	w := request(t, h, "PUT", "/api/v1/setup", c, cookie, token)
-	if w.Code != 409 {
-		t.Fatal("setup accepted an active data directory", w.Code, w.Body.String())
+	if w.Code != 200 || a.Config().DataDir != oldDir {
+		t.Fatal("setup changed the data directory", w.Code, w.Body.String())
 	}
 	foreign.Close()
-	w = request(t, h, "PUT", "/api/v1/setup", c, cookie, token)
-	if w.Code != 200 {
-		t.Fatal(w.Code, w.Body.String())
-	}
-	if lock, err := storage.Acquire(filepath.Join(newDir, ".writer.lock")); err == nil {
-		lock.Close()
-		t.Fatal("new data directory not locked")
-	}
-	lock, err := storage.Acquire(filepath.Join(oldDir, ".writer.lock"))
+	lock, err := storage.Acquire(filepath.Join(newDir, ".writer.lock"))
 	if err != nil {
-		t.Fatal("old data lock not released", err)
+		t.Fatal("setup locked a second data directory", err)
 	}
 	lock.Close()
+	if lock, err := storage.Acquire(filepath.Join(oldDir, ".writer.lock")); err == nil {
+		lock.Close()
+		t.Fatal("setup released the startup directory lock")
+	}
 	a.Close()
-	lock, err = storage.Acquire(filepath.Join(newDir, ".writer.lock"))
+	lock, err = storage.Acquire(filepath.Join(oldDir, ".writer.lock"))
 	if err != nil {
 		t.Fatal("closed server kept lock", err)
 	}
@@ -408,13 +418,16 @@ func TestStartupAndScheduledScansCaptureCurrentMappings(t *testing.T) {
 		}
 	}
 	waitUntil(func() bool { return !a.Engine().Status().Running && len(a.Engine().Snapshot()) == 1 })
+	lastScan := a.Engine().Status().Started
 	a.mu.Lock()
 	a.cfg.Mappings = []config.Mapping{{ID: "main", Path: root, Category: "games", Enabled: false}}
 	a.mu.Unlock()
 	ticks <- started.Add(time.Minute)
-	waitUntil(func() bool { return !a.Engine().Status().Running && len(a.Engine().Snapshot()) == 0 })
-	a.stop()
+	close(ticks)
 	<-done
+	if job := a.Engine().Status(); job.Running || !job.Started.Equal(lastScan) || len(a.Engine().PublishedPackages(a.Config())) != 0 {
+		t.Fatal("the scheduled task picked up a disabled directory", job)
+	}
 }
 
 func TestRangeBeyondFourGiB(t *testing.T) {
@@ -524,7 +537,7 @@ func (g gatedMetadata) Enrich(ctx context.Context, _ config.Config, _ []scanner.
 		return nil, nil, ctx.Err()
 	}
 }
-func TestPendingMappingEditPreservesPublishedDownloads(t *testing.T) {
+func TestDisablingMappingHidesPublishedDownloadsDuringScan(t *testing.T) {
 	c := config.Defaults()
 	c.Configured = true
 	c.DataDir = t.TempDir()
@@ -559,8 +572,11 @@ func TestPendingMappingEditPreservesPublishedDownloads(t *testing.T) {
 	}
 	w = request(t, h, "HEAD", "/pkg/main/game.pkg", nil, nil, "")
 	close(gate.release)
-	if w.Code != 200 {
-		t.Fatal("pending mapping edit broke a published download", w.Code)
+	if w.Code != 404 {
+		t.Fatal("disabled mapping still serves a published download", w.Code)
+	}
+	if w = request(t, h, "GET", "/api/v1/library", nil, nil, ""); strings.Contains(w.Body.String(), "game.pkg") {
+		t.Fatal("disabled mapping still appears in the library", w.Body.String())
 	}
 	deadline := time.Now().Add(30 * time.Second)
 	for a.Engine().Status().Running && time.Now().Before(deadline) {
@@ -578,7 +594,7 @@ func TestPendingMappingEditPreservesPublishedDownloads(t *testing.T) {
 	}
 }
 
-func TestPublicLibraryProgressDoesNotExposeServerPaths(t *testing.T) {
+func TestPublicLibraryStatusDoesNotExposeScanActivity(t *testing.T) {
 	c := config.Defaults()
 	c.DataDir = t.TempDir()
 	privatePath := filepath.Join(t.TempDir(), "private-unavailable-folder")
@@ -599,11 +615,13 @@ func TestPublicLibraryProgressDoesNotExposeServerPaths(t *testing.T) {
 	if w.Code != 200 || strings.Contains(w.Body.String(), privatePath) || strings.Contains(w.Body.String(), "current") || strings.Contains(w.Body.String(), "errors") {
 		t.Fatal("private progress exposed", w.Code, w.Body.String())
 	}
-	var body struct {
-		Phase    string `json:"phase"`
-		Warnings int    `json:"warnings"`
+	var body map[string]uint64
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || len(body) != 3 || body["revision"] == 0 {
+		t.Fatal("expected only public catalog metadata", err, w.Body.String())
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.Phase != "complete" || body.Warnings == 0 {
-		t.Fatal("public progress missing", err, w.Body.String())
+	for _, field := range []string{"packages", "revision", "folder_revision"} {
+		if _, ok := body[field]; !ok {
+			t.Fatal("missing public catalog field", field)
+		}
 	}
 }

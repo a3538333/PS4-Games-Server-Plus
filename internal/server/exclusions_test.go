@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"ps4server/internal/accounts"
 	"ps4server/internal/config"
 	"ps4server/internal/scanner"
 	"ps4server/internal/testpkg"
@@ -37,19 +38,16 @@ func TestExclusionAuthenticationCSRFFeedAndRestart(t *testing.T) {
 	}
 	h := a.Handler(false)
 	u := scanner.PackageURL(c, a.Engine().Snapshot()[0])
-	if err := a.Engine().SetFavorite(c, u, true); err != nil {
-		t.Fatal(err)
-	}
 	body := map[string]any{"package_url": u, "is_excluded": true}
 	if w := request(t, h, "PUT", "/api/v1/exclusions", body, nil, ""); w.Code != 401 {
 		t.Fatal("unauthenticated write", w.Code)
 	}
 	setupResponse := httptest.NewRecorder()
 	a.mu.Lock()
-	setupSession := a.newSessionLocked(setupResponse, httptest.NewRequest("POST", "/", nil), true)
+	setupSession := a.newSessionLocked(setupResponse, httptest.NewRequest("POST", "/", nil), true, accounts.Account{})
 	a.mu.Unlock()
 	if w := request(t, h, "PUT", "/api/v1/exclusions", body, setupResponse.Result().Cookies()[0], setupSession.CSRF); w.Code != 403 {
-		t.Fatal("setup session changed favorites", w.Code)
+		t.Fatal("setup session changed exclusions", w.Code)
 	}
 	cookie, token := authInfo(t, request(t, h, "POST", "/api/v1/auth/login", map[string]string{"username": "admin", "password": "exclusion test password"}, nil, ""))
 	if w := request(t, h, "PUT", "/api/v1/exclusions", body, cookie, ""); w.Code != 403 {
@@ -71,8 +69,8 @@ func TestExclusionAuthenticationCSRFFeedAndRestart(t *testing.T) {
 	for _, route := range []string{"/feeds/games", "/games", "/games.json"} {
 		w := request(t, h, http.MethodGet, route, nil, nil, "")
 		var cat scanner.Catalog
-		if err := json.Unmarshal(w.Body.Bytes(), &cat); err != nil || !cat.Data[u].Excluded || !cat.Data[u].Favorite || len(cat.Data) != 1 {
-			t.Fatal("public feed missing favorite", route, err, w.Body.String())
+		if err := json.Unmarshal(w.Body.Bytes(), &cat); err != nil || !cat.Data[u].Excluded || cat.Data[u].Favorite || len(cat.Data) != 1 {
+			t.Fatal("public feed missing exclusion", route, err, w.Body.String())
 		}
 	}
 	if w := request(t, h, "GET", "/covers/../exclusions.json", nil, nil, ""); w.Code == 200 {
@@ -85,7 +83,7 @@ func TestExclusionAuthenticationCSRFFeedAndRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !a.Engine().Catalogs(c)["games"].Data[u].Excluded || !a.Engine().Catalogs(c)["games"].Data[u].Favorite {
-		t.Fatal("restart lost favorite")
+	if !a.Engine().Catalogs(c)["games"].Data[u].Excluded {
+		t.Fatal("restart lost exclusion")
 	}
 }

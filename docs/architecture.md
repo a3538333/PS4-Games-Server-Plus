@@ -10,8 +10,8 @@
 | `internal/storage` | Atomic temp/sync/rename writes, unchanged-file preservation, safe containment resolution and OS-owned writer locks (flock / LockFileEx). Storage tests cover permissions and concurrent atomic readers. |
 | `internal/ps4` | Bounded ReaderAt CNT table and SFO parsing, firmware, type/region, image validation and plaintext extraction. imagecache.go reuses validated image fingerprints; storage/stamp.go supplies available platform change timestamps. Tests cover malformed/truncated/encrypted containers, homebrew, firmware and fuzzing. |
 | `internal/testpkg` | Synthetic SFO/CNT fixture construction, including valid tiny PNGs. No game content. |
-| `internal/scanner` | Single active job, cancellation/progress/logs, recursive mapping discovery, incremental stat fingerprints, icon repair, deterministic catalogs and persisted cache. Tests cover restart reuse, timestamp preservation, unavailable mappings, removal, overlap, Unicode and a sparse 5 GiB package. |
-| `internal/metadata` | Injectable HTTP client, token renewal/rate limiting, PS4 matching, rich schema, positive/negative caches, per-lookup checkpoints, overrides and screenshot repair. Screenshot validation stamps persist in metadata-cache.json; unchanged size/modification/change timestamps skip pixel decoding across scans and restarts. Progress counts due lookup/repair work only. Tests use only httptest servers, including 401/429/offline failures. |
+| `internal/scanner` | Single active job, cancellation/progress/logs, recursive mapping discovery, incremental stat fingerprints, icon repair, deterministic catalogs and SQLite package metadata and relationships. Tests cover restart reuse, database publication rollback, unavailable mappings, removal, overlap, Unicode and a sparse 5 GiB package. |
+| `internal/metadata` | Injectable HTTP client, token renewal/rate limiting, PS4 matching, rich schema, positive/negative caches, per-lookup checkpoints, overrides and screenshot repair. Screenshot validation stamps persist in library.sqlite; unchanged size/modification/change timestamps skip pixel decoding across scans and restarts. Progress counts due lookup/repair work only. Tests use only httptest servers, including 401/429/offline failures. |
 | `internal/server` | HTTP routing, sessions/CSRF/throttling, setup, settings persistence, protected directory browsing, downloads and scheduling. HTTP tests cover token lifecycle, auth, redaction, traversal, symlinks, range and HEAD. |
 | `internal/server/ui` | Embedded HTML/CSS/vanilla JavaScript library, wizard and administration. No build step. All metadata text enters the DOM through textContent; URLs are restricted to HTTP(S). |
 | `tools/source-map.go` | Complete tracked-source inventory generation and stale-file check. Includes CI/config/docs; excludes runtime/build outputs and .git. |
@@ -28,9 +28,10 @@
 | GET `/app.js`, `/style.css`, `/fallback.svg` | Explicit embedded assets only |
 | GET/HEAD `/health` | Public liveness; binary `health` command is container probe |
 | PUT `/api/v1/exclusions` | Administrator + CSRF; set client-side exclusion using package_url and boolean is_excluded, without hiding/removing packages on the server |
-| PUT `/api/v1/favorites` | Administrator + CSRF; set a published package favorite using package_url and boolean is_favorite |
 | GET `/api/v1/library`, `/api/v1/feeds` | Public catalogs / configured feed URLs |
-| GET `/api/v1/library/status` | Public progress counts/stage, without filesystem paths, private errors or secrets |
+| GET `/api/v1/package` | Public package details and related published packages |
+| GET `/api/v1/package/metadata` | Administrator only; technical PKG metadata |
+| GET `/api/v1/library/status` | Public package count and catalog revisions |
 | GET/HEAD `/<category>`, `/<category>.json`, `/feeds/<category>` | Public FPKGi feeds and legacy aliases |
 | GET/HEAD `/pkg/<mapping-id>/<escaped-relative-path>` | Public package; must appear in snapshot and match an enabled configured root |
 | GET/HEAD `/covers/<relative-image-path>`, `/background` | Public validated image files; built-in fallback at `/covers/fallback.png` |
@@ -63,7 +64,7 @@ See SOURCE_MAP.md for the generated file inventory, docs/validation.md for actua
 
 ## Lifecycle and portability audit
 
-The CLI acquires the configuration lock before loading/seeding mutable commands. The HTTP app locks its data directory before restoring caches; one-shot scan acquires the same data lock. Setup transfers this lock when selecting a new directory. Tests exercise a second process and abrupt process exit to verify lock exclusion and release. Close cancels jobs before releasing the data lock.
+The CLI acquires the configuration lock before loading/seeding mutable commands. The HTTP app locks its data directory before restoring caches; one-shot scan acquires the same data lock. Tests exercise a second process and abrupt process exit to verify lock exclusion and release. Close cancels jobs before releasing the data lock.
 
 The HTTP download whitelist uses published snapshot roots. Pending mapping edits cannot invalidate in-flight/current-catalog downloads; a completed scan publishes the new roots. On restart, scanner.New hides disabled/repointed cached roots and retains their records privately only for the next disk-catalog cleanup/removal count. Unavailable mappings keep canonical hints for deduplication across aliases. Failed parses are followed by a stat check too, so packages changing during a failed read retain their previous record. Invalid directory roots and write failures report errors without silently publishing an empty/replacement snapshot.
 

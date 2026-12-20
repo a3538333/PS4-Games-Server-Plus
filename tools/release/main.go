@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Release archive creation uses Go alone, including zip support for Windows.
+// Build platform releases with the bundled 7-Zip command-line tool.
 package main
 
 import (
@@ -10,14 +10,14 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"ps4server/internal/releasebuild"
 	"regexp"
 	"time"
 )
 
 func main() {
-	v := flag.String("version", "0.2.0", "release version")
+	v := flag.String("version", "1.0.0", "release version")
 	flag.Parse()
 	if !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`).MatchString(*v) {
 		panic("invalid version")
@@ -41,15 +41,17 @@ func release(version string) error {
 		if target.os == "windows" {
 			binary += ".exe"
 		}
-		cmd := exec.Command("go", "build", "-trimpath", "-ldflags", "-s -w -X main.version="+version, "-o", filepath.Join(dir, binary), "./cmd/ps4-server")
-		cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+target.os, "GOARCH="+target.arch)
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
-		if e = cmd.Run(); e != nil {
+		license, e := releasebuild.Build(target.os, target.arch, version, filepath.Join(dir, binary))
+		if e != nil {
 			os.RemoveAll(dir)
 			return e
 		}
-		files := map[string]string{binary: filepath.Join(dir, binary), "config.example.json": "config.example.json", "LICENSE": "LICENSE", "SETUP.md": "docs/setup.md", "THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md"}
+		licensePath := filepath.Join(dir, "7ZIP-LICENSE.txt")
+		if e = os.WriteFile(licensePath, license, 0600); e != nil {
+			os.RemoveAll(dir)
+			return e
+		}
+		files := map[string]string{binary: filepath.Join(dir, binary), "config.example.json": "config.example.json", "LICENSE": "LICENSE", "SETUP.md": "docs/setup.md", "THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md", "7ZIP-LICENSE.txt": licensePath}
 		if target.os == "windows" {
 			files["WINDOWS.md"] = "WINDOWS.md"
 		}
@@ -128,7 +130,7 @@ func writeTar(w io.Writer, files map[string]string, binary string) error {
 }
 
 func archiveNames(files map[string]string, binary string) []string {
-	names := []string{binary, "config.example.json", "LICENSE", "SETUP.md", "THIRD_PARTY_NOTICES.md"}
+	names := []string{binary, "config.example.json", "LICENSE", "SETUP.md", "THIRD_PARTY_NOTICES.md", "7ZIP-LICENSE.txt"}
 	if _, ok := files["WINDOWS.md"]; ok {
 		names = append(names, "WINDOWS.md")
 	}

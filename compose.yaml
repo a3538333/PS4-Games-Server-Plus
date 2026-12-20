@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 services:
   ps4-server:
-    image: ${IMAGE:-nulldevil/ps4-games-server}:${TAG:-0.2.0}
+    image: ${IMAGE:-ps4-games-server-plus}:${TAG:-local}
     build:
       context: .
       args:
@@ -13,7 +13,7 @@ services:
       PS4_DATA_DIR: /data
       PS4_LISTEN: :8080
       # These are seeds only. Existing JSON settings win, including false/zero/empty values.
-      # Blank values below do not configure credentials. Omit them to use the wizard.
+      # Blank credentials use the built-in administrator on the first server start.
       PS4_PUBLIC_URL: ${PS4_PUBLIC_URL:-}
       PS4_ADMIN_USERNAME: ${PS4_ADMIN_USERNAME:-}
       PS4_ADMIN_PASSWORD: ${PS4_ADMIN_PASSWORD:-}
@@ -24,7 +24,6 @@ services:
       PS4_IGDB_CLIENT_ID: ${PS4_IGDB_CLIENT_ID:-}
       PS4_IGDB_CLIENT_SECRET: ${PS4_IGDB_CLIENT_SECRET:-}
     volumes:
-      - config:/config
       - data:/data
       - type: bind
         source: ${PACKAGES_PATH:-./runtime/packages}
@@ -34,5 +33,4 @@ services:
           create_host_path: false
     restart: unless-stopped
 volumes:
-  config:
   data:
