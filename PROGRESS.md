@@ -118,3 +118,11 @@ Added a persisted, independent is_excluded boolean after is_favorite and before 
 Full Go/vet/race/source-map checks and the real local authenticated browser flow passed. Both flags remain independent, all web/feed titles remain present, and mobile controls do not overlap. Version 0.2.0 is confirmed in CLI and footer; six native archives have been rebuilt and inspected.
 
 Published 4b567eb to GitHub and Docker Hub as 0.2.0, then updated media's Compose version defaults (protected original backup retained) and recreated the container. Native CLI and footer both report 0.2.0; health passed. Live browser checks retained all 327 packages and the existing favorite, verified both boolean fields/order and guest-hidden controls, and verified both admin-example glyph controls at desktop/mobile widths. Actual authenticated preference writes were tested locally; production flags were not edited. All six 0.2.0 native archives were inspected for embedded exclusion support and version text. Latest was not updated.
+
+## Connect PS4 server address
+
+- The web library copies the configured public server origin first. Category
+  feed links remain available under additional and legacy client addresses.
+- Go tests and JavaScript syntax checks passed. A Node fixture verified the
+  configured origin, copied value, fallback, and advanced links. Local binaries
+  were built for Windows and Linux amd64.

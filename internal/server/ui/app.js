@@ -126,12 +126,23 @@ async function copy(value,source,{
 }
 
 function feedList(){
- const d=el('details',undefined,'feeds');d.append(el('summary',t('Connect PS4')),el('p',t('Copy an address into PS4 Games Installer → Settings → Games JSON URL.'),'muted'));
+ const d=el('details',undefined,'feeds');
+ d.append(el('summary',t('Connect PS4')),el('p',t('In PS4 Games Installer, open Settings → Servers, add a server, and paste this server address.'),'muted'));
  const keys=Object.keys(feedURLs).sort();
- if(!keys.length)d.append(el('p',t('Add a package folder in Settings to create a feed.'),'muted'));
- for(const cat of keys){
-  const row=el('div',undefined,'feed'),i=el('input');i.readOnly=true;i.value=feedURLs[cat]||location.origin+'/feeds/'+encodeURIComponent(cat);i.setAttribute('aria-label',t('{category} feed URL',{category:cat}));row.append(el('span',cat),i,button(t('Copy'),()=>copy(i.value,i)));d.append(row);
- }
+ const row=(label,value)=>{
+  const wrapper=el('div',undefined,'feed'),input=el('input');
+  input.readOnly=true;input.value=value;input.setAttribute('aria-label',label);
+  wrapper.append(el('span',label),input,button(t('Copy'),()=>copy(input.value,input)));
+  return wrapper;
+ };
+ const primary=feedURLs.games||feedURLs[keys[0]]||location.origin;
+ d.append(row(t('Server address'),new URL(primary,location.origin).origin));
+ if(keys.length){
+  const advanced=el('details');
+  advanced.append(el('summary',t('Additional and legacy client addresses')));
+  for(const cat of keys)advanced.append(row(t('{category} feed URL',{category:cat}),feedURLs[cat]||location.origin+'/feeds/'+encodeURIComponent(cat)));
+  d.append(advanced);
+ }else d.append(el('p',t('Add a package folder in Settings to create a feed.'),'muted'));
  return d;
 }
 function safeURL(s){try{const u=new URL(s,location.origin);if(['http:','https:'].includes(u.protocol))return u.href}catch{}return ''}

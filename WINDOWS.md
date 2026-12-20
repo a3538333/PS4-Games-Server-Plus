@@ -42,9 +42,9 @@ Test `http://192.168.1.20:8080/library` from another computer or phone on that n
 
 ## 4. Connect PS4 Games Installer
 
-Open the server library and click **Copy** beside the `games` URL under **Connect PS4**. On your PS4, open [PS4 Games Installer](https://github.com/a3538333/PS4-Games-Installer-Plus) → **Options → Settings**, enter the URL as **Games JSON URL**, choose **Test connection**, then **Save settings**.
+Open the server library and copy the **Server address** under **Connect PS4**. On your PS4, open [PS4 Games Installer](https://github.com/a3538333/PS4-Games-Installer-Plus) → **Settings → Servers**, add a server with this address, test the connection, save the server, and press **OPTIONS** to apply.
 
-For this Windows example, use `http://192.168.1.20:8080/feeds/games`, replacing the address with your PC's actual LAN address. Open a game in the web library to see its descriptions and screenshots when IGDB is enabled.
+For this Windows example, use `http://192.168.1.20:8080`, replacing the address with your PC's actual LAN address. Open a game in the web library to see its descriptions and screenshots when IGDB is enabled.
 
 ### FPKGi-compatible clients
 

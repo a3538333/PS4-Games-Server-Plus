@@ -57,9 +57,9 @@ docker build -t ps4-games-server-plus:local .
 
 ## Connect a PS4
 
-1. Start the server and scan your PKG folder. Sign in to the web library as an administrator, expand **Connect PS4** and copy the **Games** feed.
-2. Install the built `PS4Game_installer-rN.pkg` on your homebrew-enabled PS4. In the app, open **Options → Settings → Games JSON URL** and enter the copied address, for example `http://192.168.1.20:15050/feeds/games`.
-3. Choose **Test connection**, then **Save settings**. Open **Available** to browse the catalog. Use the server's LAN IP and exposed port so the PS4 can reach both the feed and the PKG links it contains.
+1. Start the server and scan your PKG folder. Sign in to the web library as an administrator, expand **Connect PS4** and copy the **Server address**.
+2. Install the built `PS4Game_installer-rN.pkg` on your homebrew-enabled PS4. In the app, open **Settings → Servers**, add a name and the copied address, for example `http://192.168.1.20:15050`.
+3. Choose **Test connection**, then **Save server** and press **OPTIONS** to apply. Open **Available** to browse the catalog. Use the server's LAN IP and exposed port so the PS4 can reach both the feed and the PKG links it contains.
 
 [Configuration reference](docs/configuration.md)
 

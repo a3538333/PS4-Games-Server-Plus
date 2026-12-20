@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Show a copyable server address first in Connect PS4. Keep category-specific
+  links under additional and legacy client addresses.
+
 ## 1.0.0 — Server Plus
 
 - Add an English and Simplified Chinese web library with covers, search, package-type filters and related base game, update and DLC details.
