@@ -31,7 +31,10 @@ func TestArchiveScanResumesAndKeepsFailedSource(t *testing.T) {
 	c, _ := fixture(t)
 	mapping := &c.Mappings[0]
 	mapping.AutoExtract = true
-	root := mapping.Path
+	root, err := filepath.EvalSymlinks(mapping.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	pkg := testpkg.Build(map[string]any{"TITLE_ID": "CUSA54321"})
 	good := filepath.Join(root, "bundle.zip")
 	bad := filepath.Join(root, "unreadable.zip")

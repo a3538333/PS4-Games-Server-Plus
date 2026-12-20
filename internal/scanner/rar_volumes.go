@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 )
 
@@ -20,6 +21,35 @@ func numberedRARGroup(source string) (string, bool) {
 		return "", false
 	}
 	return filepath.Join(filepath.Dir(source), strings.ToLower(match[1]+match[3])), strings.TrimLeft(match[2], "0") == "1"
+}
+
+// Let 7-Zip find volumes on case-sensitive filesystems without renaming
+// or copying the originals. Windows normally resolves names case-insensitively.
+func prepareRARSource(source string, volumes map[string]archiveStamp) (string, func(), error) {
+	if len(volumes) == 0 || runtime.GOOS == "windows" {
+		return source, func() {}, nil
+	}
+	dir, err := os.MkdirTemp("", "ps4-rar-volumes-")
+	if err != nil {
+		return "", nil, err
+	}
+	cleanup := func() { os.RemoveAll(dir) }
+	link := func(original string) (string, error) {
+		name := filepath.Join(dir, strings.ToLower(filepath.Base(original)))
+		return name, os.Symlink(original, name)
+	}
+	first, err := link(source)
+	if err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	for name := range volumes {
+		if _, err := link(filepath.Join(filepath.Dir(source), name)); err != nil {
+			cleanup()
+			return "", nil, err
+		}
+	}
+	return first, cleanup, nil
 }
 
 // rarSiblings limits volume discovery to the same directory and a matching RAR name.

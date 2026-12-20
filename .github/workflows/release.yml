@@ -4,6 +4,15 @@ name: Release packages
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to package
+        required: true
+        type: string
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 permissions:
   contents: read
@@ -13,13 +22,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
       - uses: actions/setup-go@v5
         with:
           go-version: '1.26.x'
       - name: Test and package native builds
         run: |
           go test ./...
-          go run ./tools/release -version "${GITHUB_REF_NAME#v}"
+          go run ./tools/release -version "${RELEASE_TAG#v}"
       - uses: actions/upload-artifact@v4
         with:
           name: native
@@ -33,6 +44,8 @@ jobs:
         arch: [amd64, arm64]
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
       - uses: docker/setup-buildx-action@v4
       - name: Build and export a Docker-loadable image
         env:
@@ -41,10 +54,10 @@ jobs:
           mkdir -p dist
           docker buildx build --platform "linux/$ARCH" \
             --provenance=false \
-            --build-arg VERSION="${GITHUB_REF_NAME#v}" \
+            --build-arg VERSION="${RELEASE_TAG#v}" \
             --tag ps4-games-server-plus:local \
-            --output "type=docker,dest=dist/ps4-games-server-plus-${GITHUB_REF_NAME}-docker-linux-$ARCH.tar" .
-          docker load -i "dist/ps4-games-server-plus-${GITHUB_REF_NAME}-docker-linux-$ARCH.tar"
+            --output "type=docker,dest=dist/ps4-games-server-plus-${RELEASE_TAG}-docker-linux-$ARCH.tar" .
+          docker load -i "dist/ps4-games-server-plus-${RELEASE_TAG}-docker-linux-$ARCH.tar"
           docker image inspect --format '{{.Architecture}}' ps4-games-server-plus:local | grep -Fx "$ARCH"
           if [ "$ARCH" = amd64 ]; then docker run --rm ps4-games-server-plus:local version; fi
       - uses: actions/upload-artifact@v4
@@ -60,6 +73,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
       - uses: actions/download-artifact@v4
         with:
           path: release-assets
@@ -73,8 +88,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" release-assets/* --clobber
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" release-assets/* --clobber
           else
-            gh release create "$GITHUB_REF_NAME" release-assets/* --verify-tag --generate-notes --draft
+            gh release create "$RELEASE_TAG" release-assets/* --verify-tag --generate-notes --draft
           fi

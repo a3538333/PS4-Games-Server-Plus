@@ -344,11 +344,16 @@ func extractArchive(ctx context.Context, source string, original fs.FileInfo, vo
 	if numberedRAR.MatchString(filepath.Base(source)) && len(volumes) == 0 {
 		return errors.New("waiting for the remaining RAR volumes")
 	}
+	input, cleanupVolumes, err := prepareRARSource(source, volumes)
+	if err != nil {
+		return err
+	}
+	defer cleanupVolumes()
 	total := original.Size()
 	for _, volume := range volumes {
 		total += volume.Size
 	}
-	members, err := listSevenZip(ctx, executable, source, 1+len(volumes), total)
+	members, err := listSevenZip(ctx, executable, input, 1+len(volumes), total)
 	if err != nil {
 		return err
 	}
@@ -385,7 +390,7 @@ func extractArchive(ctx context.Context, source string, original fs.FileInfo, vo
 			return err
 		}
 		delete(files, base)
-		reader, err := startSevenZip(ctx, executable, "x", "-so", "-spd", "-bd", "-bso0", "-bse2", "-bsp0", "-mmt1", "-sccUTF-8", "--", source, member.name)
+		reader, err := startSevenZip(ctx, executable, "x", "-so", "-spd", "-bd", "-bso0", "-bse2", "-bsp0", "-mmt1", "-sccUTF-8", "--", input, member.name)
 		if err != nil {
 			return err
 		}
