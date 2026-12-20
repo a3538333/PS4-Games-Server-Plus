@@ -9,7 +9,7 @@ To browse and install packages **on your PS4**, set up both components. The serv
 | Component | Get started |
 | --- | --- |
 | Server for PC or NAS | [Download Server Plus](https://github.com/a3538333/PS4-Games-Server-Plus/releases) · [PC setup](#run-on-a-pc) · [Docker and Synology setup](#run-with-docker-or-synology-container-manager) |
-| Companion app for PS4 | [Installer Plus repository](https://github.com/a3538333/PS4-Games-Installer-Plus) · [Build the PS4 app from source](https://github.com/a3538333/PS4-Games-Installer-Plus/blob/main/DEVELOPMENT.md#build-on-linux) |
+| Companion app for PS4 | [Download the PS4 client PKG](https://github.com/a3538333/PS4-Games-Installer-Plus/releases/latest) · [Build the PS4 app from source](https://github.com/a3538333/PS4-Games-Installer-Plus/blob/main/DEVELOPMENT.md#build-on-linux) |
 
 The PS4 app has no Plus release package yet. To use it now, follow the source build guide.
 
@@ -57,9 +57,9 @@ docker build -t ps4-games-server-plus:local .
 
 ## Connect a PS4
 
-1. Start the server and scan your PKG folder. Sign in to the web library as an administrator, expand **Connect PS4** and copy the **Server address**.
-2. Install the built `PS4Game_installer-rN.pkg` on your homebrew-enabled PS4. In the app, open **Settings → Servers**, add a name and the copied address, for example `http://192.168.1.20:15050`.
-3. Choose **Test connection**, then **Save server** and press **OPTIONS** to apply. Open **Available** to browse the catalog. Use the server's LAN IP and exposed port so the PS4 can reach both the feed and the PKG links it contains.
+1. Start the server and scan your PKG folder. Sign in to the web library as an administrator, expand **Connect PS4** and copy the **Server address**. If your server build displays a Games feed link, use the server’s LAN host and port or copy that full link.
+2. Download the [Installer Plus PKG](https://github.com/a3538333/PS4-Games-Installer-Plus/releases/latest) and install it on your homebrew-enabled PS4. In the app, open **Settings → Servers**, add a name and the copied address, for example `http://192.168.1.20:15050`.
+3. Choose **Test connection**, then **Save server**. In the server list, use Cross to select the server and press **OPTIONS** to save and apply. Open **Game library** to browse the catalog. Use the server's LAN IP and exposed port so the PS4 can reach both the feed and the PKG links it contains.
 
 [Configuration reference](docs/configuration.md)
 

@@ -9,7 +9,7 @@
 | 组件 | 下载和安装 |
 | --- | --- |
 | 电脑或 NAS 上的服务端 | [下载 Server Plus](https://github.com/a3538333/PS4-Games-Server-Plus/releases) · [本机安装](#本机下载安装) · [Docker / 群晖安装](#docker--群晖安装) |
-| PS4 上的客户端 | [Installer Plus 仓库](https://github.com/a3538333/PS4-Games-Installer-Plus) · [从源码打包客户端](https://github.com/a3538333/PS4-Games-Installer-Plus/blob/main/DEVELOPMENT.md#build-on-linux) |
+| PS4 上的客户端 | [下载 PS4 客户端 PKG](https://github.com/a3538333/PS4-Games-Installer-Plus/releases/latest) · [从源码打包客户端](https://github.com/a3538333/PS4-Games-Installer-Plus/blob/main/DEVELOPMENT.md#build-on-linux) |
 
 客户端 Plus 成品尚未发布，现在可按开发指南从源码生成 PS4 安装包。
 
@@ -62,9 +62,9 @@ docker build -t ps4-games-server-plus:local .
 
 ## 接入 PS4 客户端
 
-1. 启动服务端并完成 PKG 目录扫描。用管理员账号登录网页游戏库，展开 **连接 PS4**，复制 **服务器地址**。
-2. 将构建生成的 `PS4Game_installer-rN.pkg` 安装到能运行自制程序的 PS4。在客户端打开 **设置 → 服务器**，添加名称和复制的地址，例如 `http://192.168.1.20:15050`。
-3. 选择 **测试连接**，保存服务器后按 **OPTIONS** 应用。回到「游戏库」浏览。使用 PS4 能访问的局域网 IP 和端口。
+1. 启动服务端并完成 PKG 目录扫描。用管理员账号登录网页游戏库，展开 **连接 PS4**，复制 **服务器地址**。如果旧版服务端显示的是游戏订阅链接，可以填写服务端局域网地址和端口，也可以复制完整链接。
+2. 下载 [Installer Plus 客户端 PKG](https://github.com/a3538333/PS4-Games-Installer-Plus/releases/latest)，并安装到能运行自制程序的 PS4。在客户端打开 **设置 → 服务器**，添加名称和复制的地址，例如 `http://192.168.1.20:15050`。
+3. 选择 **测试连接**，保存服务器，在列表按 × 选中要使用的服务器，再按 **OPTIONS** 保存并应用。回到「游戏库」浏览。使用 PS4 能访问的局域网 IP 和端口。
 
 ## 打包及 GitHub 发布
 
