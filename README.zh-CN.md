@@ -4,6 +4,15 @@
 
 把 PS4 的 PKG 放在电脑或 NAS 上，由服务端扫描和发布。你可以用浏览器查看游戏库、游戏详情和下载文件，也可以让 PS4 通过局域网订阅游戏库。
 
+要在 **PS4 上浏览和安装游戏**，需要配套使用两个程序。服务端在电脑或 NAS 上扫描和共享 PKG，PS4 上的客户端读取游戏库并将安装包加入队列。只用浏览器浏览和下载时，部署服务端即可。
+
+| 组件 | 下载和安装 |
+| --- | --- |
+| 电脑或 NAS 上的服务端 | [下载 Server Plus](https://github.com/a3538333/PS4-Games-Server-Plus/releases) · [本机安装](#本机下载安装) · [Docker / 群晖安装](#docker--群晖安装) |
+| PS4 上的客户端 | [Installer Plus 仓库](https://github.com/a3538333/PS4-Games-Installer-Plus) · [从源码打包客户端](https://github.com/a3538333/PS4-Games-Installer-Plus/blob/main/DEVELOPMENT.md#build-on-linux) |
+
+客户端 Plus 成品尚未发布，现在可按开发指南从源码生成 PS4 安装包。
+
 ## Plus 增强了什么
 
 - **中英双语网页**，支持封面、搜索、按类型筛选。安装包详情分列展示同一游戏的本体、更新和 DLC，选配 IGDB 可补充简介、截图等资料。
@@ -53,7 +62,9 @@ docker build -t ps4-games-server-plus:local .
 
 ## 接入 PS4 客户端
 
-在网页用管理员账号打开 **连接 PS4**，复制游戏库订阅地址，例如 **http://192.168.1.20:15050/feeds/games**。在 [PS4 Games Installer Plus](https://github.com/a3538333/PS4-Games-Installer-Plus) 里进入 **Options → 设置 → 游戏 JSON 地址**，粘贴、测试并保存。PS4 需要能访问该局域网地址。
+1. 启动服务端并完成 PKG 目录扫描。用管理员账号登录网页游戏库，展开 **连接 PS4**，复制 **Games** 订阅地址。
+2. 将构建生成的 `PS4Game_installer-rN.pkg` 安装到能运行自制程序的 PS4。打开客户端的 **Options → 设置 → 游戏 JSON 目录地址**，输入复制的地址，例如 `http://192.168.1.20:15050/feeds/games`。
+3. 选择 **测试连接**，再选 **保存设置**。回到「可用」游戏库浏览。地址应使用服务端的局域网 IP 和对外端口，确保 PS4 能访问订阅及其中的安装包链接。
 
 ## 打包及 GitHub 发布
 

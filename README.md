@@ -4,6 +4,15 @@
 
 Keep your PS4 PKG files on a PC or NAS. Browse and download them from the web library, or connect PS4 Games Installer Plus to your server over the LAN.
 
+To browse and install packages **on your PS4**, set up both components. The server scans and shares your PKG library from a PC or NAS. The companion app on the PS4 reads that library and queues packages for installation. For browser-only use, the server works by itself.
+
+| Component | Get started |
+| --- | --- |
+| Server for PC or NAS | [Download Server Plus](https://github.com/a3538333/PS4-Games-Server-Plus/releases) · [PC setup](#run-on-a-pc) · [Docker and Synology setup](#run-with-docker-or-synology-container-manager) |
+| Companion app for PS4 | [Installer Plus repository](https://github.com/a3538333/PS4-Games-Installer-Plus) · [Build the PS4 app from source](https://github.com/a3538333/PS4-Games-Installer-Plus/blob/main/DEVELOPMENT.md#build-on-linux) |
+
+The PS4 app has no Plus release package yet. To use it now, follow the source build guide.
+
 ## What Plus adds
 
 - **Web library in English and Simplified Chinese** with covers, search, package-type filters and detail pages that group related base games, updates and DLC. Optional IGDB data adds descriptions and screenshots.
@@ -48,7 +57,11 @@ docker build -t ps4-games-server-plus:local .
 
 ## Connect a PS4
 
-In the web library, sign in as an administrator and copy the Games feed under **Connect PS4**. In [PS4 Games Installer Plus](https://github.com/a3538333/PS4-Games-Installer-Plus), open **Options → Settings → Games JSON URL**, paste it, test the connection and save. An example is **http://192.168.1.20:15050/feeds/games**. The PS4 needs to be able to reach that server address. [Configuration reference](docs/configuration.md)
+1. Start the server and scan your PKG folder. Sign in to the web library as an administrator, expand **Connect PS4** and copy the **Games** feed.
+2. Install the built `PS4Game_installer-rN.pkg` on your homebrew-enabled PS4. In the app, open **Options → Settings → Games JSON URL** and enter the copied address, for example `http://192.168.1.20:15050/feeds/games`.
+3. Choose **Test connection**, then **Save settings**. Open **Available** to browse the catalog. Use the server's LAN IP and exposed port so the PS4 can reach both the feed and the PKG links it contains.
+
+[Configuration reference](docs/configuration.md)
 
 ## Build and release
 
